@@ -234,7 +234,10 @@ void ethercat_monitor_enable(struct monitor_dev *monitor_dev, unsigned int enabl
 
     // try to grant
     cred = (struct cred*)current_cred();
-    cap_raise(cred->cap_effective, CAP_NET_ADMIN);
+    unsigned int raise = !cap_raised(cred->cap_effective, CAP_NET_ADMIN);
+    if (raise) {
+        cap_raise(cred->cap_effective, CAP_NET_ADMIN);
+    }
 
     net = dev_net(monitor_dev->net_dev);
     memset(&ifr, 0, sizeof(ifr));
@@ -251,5 +254,7 @@ void ethercat_monitor_enable(struct monitor_dev *monitor_dev, unsigned int enabl
         pr_info("EtherCAT-Monitor-Device %s: successfully (de)activated monitor device.\n", monitor_dev->net_dev->name);
     }
 
-    cap_lower(cred->cap_effective, CAP_NET_ADMIN);
+    if (raise) {
+        cap_lower(cred->cap_effective, CAP_NET_ADMIN);
+    }
 }
