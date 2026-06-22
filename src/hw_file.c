@@ -112,7 +112,7 @@ int hw_device_file_open(struct hw_file *phw_file, struct ec *pec, const osal_cha
     
     int flags = O_RDWR | O_NONBLOCK;
     uint64_t link_timeout_sec = 5, rx_usecs = 0, tx_usecs = 0;
-    unsigned int monitor = 0;
+    int monitor = -1; // -1 don't touch, 0 disable, 1 enable
 
     char *tmp;
     if ((tmp = strchr(devname, ':')) != NULL) {
@@ -137,6 +137,8 @@ int hw_device_file_open(struct hw_file *phw_file, struct ec *pec, const osal_cha
                     rx_usecs = strtoull(value, NULL, 10);
                 } else if (strcmp(act, "tx_usecs") == 0) {
                     tx_usecs = strtoull(value, NULL, 10);
+                } else if (strcmp(act, "monitor") == 0) {
+                    monitor = strtoll(value, NULL, 10);
                 }
             } else {
                 if (strcmp(act, "polling") == 0) {
@@ -206,7 +208,10 @@ int hw_device_file_open(struct hw_file *phw_file, struct ec *pec, const osal_cha
             phw_file->polling_mode = pollval == 0 ? OSAL_FALSE : OSAL_TRUE;
         }
 
-        (void)ioctl(phw_file->fd, ETHERCAT_DEVICE_MONITOR_ENABLE, &monitor);
+        if (monitor >= 0) {
+            unsigned int monitor_value = monitor == 1 ? 1u : 0u;
+            (void)ioctl(phw_file->fd, ETHERCAT_DEVICE_MONITOR_ENABLE, &monitor_value);
+        }
 #endif
 
         ec_log(10, "HW_OPEN", "%s polling mode\n", phw_file->polling_mode == OSAL_FALSE ? "not using" : "using");
