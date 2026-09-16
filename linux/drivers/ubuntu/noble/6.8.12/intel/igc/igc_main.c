@@ -6010,7 +6010,7 @@ static int igc_request_irq(struct igc_adapter *adapter)
 		adapter->flags &= ~IGC_FLAG_HAS_MSI;
 	}
 	
-	err = request_irq(pdev->irq, &igc_intr, 0,
+	err = request_irq(pdev->irq, &igc_intr, IRQF_SHARED,
 			  netdev->name, adapter);
 
 	if (err)

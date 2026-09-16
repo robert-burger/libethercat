@@ -6010,9 +6010,7 @@ static int igc_request_irq(struct igc_adapter *adapter)
 		adapter->flags &= ~IGC_FLAG_HAS_MSI;
 	}
 	
-	if (!adapter->is_ecat) {
-		irq_flags = IRQF_SHARED;
-	}
+	irq_flags |= IRQF_SHARED;
 
 	err = request_irq(pdev->irq, &igc_intr, irq_flags,
 			  netdev->name, adapter);
