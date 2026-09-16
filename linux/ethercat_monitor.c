@@ -37,7 +37,7 @@
 // forward declarations
 static int ethercat_monitor_open(struct net_device *dev);
 static int ethercat_monitor_stop(struct net_device *dev);
-static int ethercat_monitor_tx(struct sk_buff *skb, struct net_device *dev);
+static netdev_tx_t ethercat_monitor_tx(struct sk_buff *skb, struct net_device *dev);
 static void ethercat_monitor_get_stats64(struct net_device *dev, struct rtnl_link_stats64 *stats);
 
 //! Open Callback
@@ -47,6 +47,7 @@ static void ethercat_monitor_get_stats64(struct net_device *dev, struct rtnl_lin
 int ethercat_monitor_open(struct net_device *dev) {
     struct monitor_dev *monitor_dev = *(struct monitor_dev **)netdev_priv(dev);
     monitor_dev->enabled = true;
+    netif_start_queue(dev);
     return 0;
 }
 
@@ -57,6 +58,7 @@ int ethercat_monitor_open(struct net_device *dev) {
 int ethercat_monitor_stop(struct net_device *dev) {
     struct monitor_dev *monitor_dev = *(struct monitor_dev **)netdev_priv(dev);
     monitor_dev->enabled = false;
+    netif_stop_queue(dev);
     return 0;
 }
 
@@ -64,11 +66,11 @@ int ethercat_monitor_stop(struct net_device *dev) {
 /*
  * Drop all frame someone wants to send to the monitor device from outside.
  */
-int ethercat_monitor_tx(struct sk_buff *skb, struct net_device *dev) {
+netdev_tx_t ethercat_monitor_tx(struct sk_buff *skb, struct net_device *dev) {
     struct monitor_dev *monitor_dev = *(struct monitor_dev **)netdev_priv(dev);
     dev_kfree_skb(skb);
     monitor_dev->net_dev_stats.tx_dropped++;
-    return 0;
+    return NETDEV_TX_OK;
 }
 
 //! Get statistics callback
