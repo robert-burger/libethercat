@@ -28,6 +28,8 @@
  */
 
 #include <linux/version.h>
+#include <linux/cred.h>
+#include <linux/init_task.h>
 
 #include "ethercat_monitor.h"
 #include "ethercat_device.h"
@@ -230,31 +232,27 @@ void ethercat_monitor_enable(struct monitor_dev *monitor_dev, unsigned int enabl
     int err = 0;
     struct ifreq ifr;
     struct net *net;
-    struct cred *cred;
-
-    // try to grant
-    cred = (struct cred*)current_cred();
-    unsigned int raise = !cap_raised(cred->cap_effective, CAP_NET_ADMIN);
-    if (raise) {
-        cap_raise(cred->cap_effective, CAP_NET_ADMIN);
-    }
+    const struct cred *old_cred;
 
     net = dev_net(monitor_dev->net_dev);
     memset(&ifr, 0, sizeof(ifr));
     strncpy(ifr.ifr_name, monitor_dev->net_dev->name, IFNAMSIZ - 1);
     ifr.ifr_flags = enable == 0 ?
-        monitor_dev->net_dev->flags & ~(IFF_UP | IFF_RUNNING) : 
+        monitor_dev->net_dev->flags & ~(IFF_UP | IFF_RUNNING) :
         monitor_dev->net_dev->flags | IFF_UP;
+
+    /* SIOCSIFFLAGS requires CAP_NET_ADMIN. Use a temporary credential
+     * override for the duration of the ioctl instead of mutating the
+     * caller's (possibly unprivileged, thread-shared) credential struct,
+     * which the old cap_raise/cap_lower left elevated if anything went
+     * wrong between the two. */
+    old_cred = override_creds(&init_cred);
     err = fcn_devinet_ioctl(net, SIOCSIFFLAGS, &ifr);
+    revert_creds(old_cred);
+
     if (err) {
         pr_err("EtherCAT-Monitor-Device %s: error (de)activating interface -> %d.\n", monitor_dev->net_dev->name, err);
-    }
-
-    if (!err) {
+    } else {
         pr_info("EtherCAT-Monitor-Device %s: successfully (de)activated monitor device.\n", monitor_dev->net_dev->name);
-    }
-
-    if (raise) {
-        cap_lower(cred->cap_effective, CAP_NET_ADMIN);
     }
 }
