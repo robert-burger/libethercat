@@ -6360,10 +6360,17 @@ netdev_tx_t igb_xmit_frame_ring(struct sk_buff *skb,
 	return NETDEV_TX_OK;
 
 out_drop:
-	if (!adapter->is_ecat) {
-		dev_kfree_skb_any(first->skb);
+	if (adapter->is_ecat) {
+		/* skb belongs to the chardev pool: leave it for the caller
+		 * (ethercat_device_write), which requeues it and reports
+		 * the error to userspace
+		 */
 		first->skb = NULL;
+		return NETDEV_TX_BUSY;
 	}
+
+	dev_kfree_skb_any(first->skb);
+	first->skb = NULL;
 cleanup_tx_tstamp:
 	if (unlikely(!adapter->is_ecat && (tx_flags & IGB_TX_FLAGS_TSTAMP))) {
 		dev_kfree_skb_any(adapter->ptp_tx_skb);
