@@ -4679,10 +4679,8 @@ static irqreturn_t rtl8169_interrupt(int irq, void *dev_instance)
 	struct rtl8169_private *tp = dev_instance;
 	u32 status = rtl_get_events(tp);
 
-	if (!tp->is_ecat) {
-		if ((status & 0xffff) == 0xffff || !(status & tp->irq_mask))
-			return IRQ_NONE;
-	}
+	if ((status & 0xffff) == 0xffff || !(status & tp->irq_mask))
+		return IRQ_NONE;
 
 	if (unlikely(!tp->is_ecat) && unlikely(status & SYSErr)) {
 		rtl8169_pcierr_interrupt(tp->dev);
