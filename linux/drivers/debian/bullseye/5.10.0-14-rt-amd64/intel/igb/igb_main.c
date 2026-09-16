@@ -6820,7 +6820,7 @@ static void igb_write_itr(struct igb_q_vector *q_vector)
 	if (!q_vector->set_itr)
 		return;
 
-	if (!itr_val)
+	if (!itr_val && !adapter->is_ecat)
 		itr_val = 0x4;
 
 	if (adapter->hw.mac.type == e1000_82575)
