@@ -316,7 +316,7 @@ int ethercat_tun_device_create(struct tun_dev *tun_dev, int minor, const unsigne
         goto err_free;
     }
 
-    pr_info("EtherCAT-TUN-Device %s: IP-Adresse 192.168.100.1/24 set.\n", dev->name);
+    pr_info("EtherCAT-TUN-Device %s: IP-Adresse 172.25.%d.1/24 set.\n", dev->name, minor);
 #endif
 
     return 0;
