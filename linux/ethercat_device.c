@@ -567,8 +567,15 @@ static ssize_t ethercat_device_read(struct file *filp, char *buff, size_t len, l
                 flags = 0u;
                 spin_lock_irqsave(&ecat_dev->queue_lock, flags);
 
-                if (wait_ret) {
+                if (wait_ret > 0) {
                     skb = skb_dequeue(&ecat_dev->rx_queue);
+                    if (!skb) {
+                        /* woken without a frame (pending signal): report
+                         * it - a blocking read must never return 0 (EOF) */
+                        copy_len = -ERESTARTSYS;
+                    }
+                } else {
+                    copy_len = -ETIMEDOUT;
                 }
             }
         }
