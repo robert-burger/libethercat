@@ -207,6 +207,7 @@ struct ethercat_device *ethercat_device_create(struct net_device *net_dev) {
     ecat_dev->net_dev = net_dev;
     ecat_dev->link_state = 0;
     ecat_dev->minor = atomic_fetch_inc(&ecat_chr_minor);
+    ecat_dev->rx_timeout_ns = 1000000; /* 1 ms default; user-tunable via SET_POLLING_RX_TIMEOUT */
 
     // remember the original name so we can restore it on failure (the
     // driver may register the netdev as a normal interface afterwards)
@@ -519,8 +520,6 @@ static int ethercat_device_open(struct inode *inode, struct file *filp) {
             not_cleaned = ethercat_device_netdev_do_ioctl(ecat_dev, NULL, ETHERCAT_DEVICE_NET_DEVICE_DO_POLL_TX);
         } while (not_cleaned != 0);
     }
-
-    ecat_dev->rx_timeout_ns = 1000000;
 
     // set user memory to file structure
     filp->private_data = (void*)ecat_dev;
