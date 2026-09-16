@@ -7023,10 +7023,6 @@ static void igc_remove(struct pci_dev *pdev)
 	struct net_device *netdev = pci_get_drvdata(pdev);
 	struct igc_adapter *adapter = netdev_priv(netdev);
 
-	if (adapter->ecat_dev) {
-		ethercat_device_destroy(adapter->ecat_dev);
-	}
-
 	pm_runtime_get_noresume(&pdev->dev);
 
 	igc_flush_nfc_rules(adapter);
@@ -7043,6 +7039,15 @@ static void igc_remove(struct pci_dev *pdev)
 
 	cancel_work_sync(&adapter->reset_task);
 	cancel_work_sync(&adapter->watchdog_task);
+	/* The watchdog task may have re-armed the timer at its tail, so
+	 * delete it again after the task has been cancelled.
+	 */
+	del_timer_sync(&adapter->watchdog_timer);
+
+	if (adapter->ecat_dev) {
+		ethercat_device_destroy(adapter->ecat_dev);
+		adapter->ecat_dev = NULL;
+	}
 
 	/* Release control of h/w to f/w.  If f/w is AMT enabled, this
 	 * would have already happened in close and is redundant.

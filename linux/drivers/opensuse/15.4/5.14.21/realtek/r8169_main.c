@@ -5140,10 +5140,14 @@ static void rtl_remove_one(struct pci_dev *pdev)
 	struct rtl8169_private *tp = pci_get_drvdata(pdev);
 	
 	if (tp->ecat_dev) {
-		ethercat_device_destroy(tp->ecat_dev);
-
 		del_timer_sync(&tp->watchdog_timer);
 		cancel_work_sync(&tp->watchdog_task);
+		/* The watchdog task may have re-armed the timer at its tail, so
+		 * delete it again after the task has been cancelled.
+		 */
+		del_timer_sync(&tp->watchdog_timer);
+
+		ethercat_device_destroy(tp->ecat_dev);
 	}
 
 	if (pci_dev_run_wake(pdev))

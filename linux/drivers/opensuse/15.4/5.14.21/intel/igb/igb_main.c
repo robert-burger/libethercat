@@ -3911,10 +3911,6 @@ static void igb_remove(struct pci_dev *pdev)
 	struct igb_adapter *adapter = netdev_priv(netdev);
 	struct e1000_hw *hw = &adapter->hw;
 
-	if (adapter->ecat_dev) {
-		ethercat_device_destroy(adapter->ecat_dev);
-	}
-
 	pm_runtime_get_noresume(&pdev->dev);
 #ifdef CONFIG_IGB_HWMON
 	igb_sysfs_exit(adapter);
@@ -3930,6 +3926,15 @@ static void igb_remove(struct pci_dev *pdev)
 
 	cancel_work_sync(&adapter->reset_task);
 	cancel_work_sync(&adapter->watchdog_task);
+	/* The watchdog task may have re-armed the timer at its tail, so
+	 * delete it again after the task has been cancelled.
+	 */
+	del_timer_sync(&adapter->watchdog_timer);
+
+	if (adapter->ecat_dev) {
+		ethercat_device_destroy(adapter->ecat_dev);
+		adapter->ecat_dev = NULL;
+	}
 
 #ifdef CONFIG_IGB_DCA
 	if (adapter->flags & IGB_FLAG_DCA_ENABLED) {
