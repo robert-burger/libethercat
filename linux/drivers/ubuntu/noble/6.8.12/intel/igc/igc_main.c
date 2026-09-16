@@ -7272,7 +7272,6 @@ static int igc_probe(struct pci_dev *pdev,
 					break;
 				}
 
-				netdev->reg_state = NETREG_REGISTERED;
 				/* set low ITR values */
 				adapter->rx_itr_setting = 0;
 				adapter->tx_itr_setting = 0;

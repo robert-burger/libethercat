@@ -3618,8 +3618,6 @@ static int igb_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 					adapter->is_ecat = false;
 					break;
 				}
-			
-				netdev->reg_state = NETREG_REGISTERED;
 
 				/* set low ITR values */
 				adapter->rx_itr_setting = 0;
