@@ -229,6 +229,9 @@ struct ethercat_device *ethercat_device_create(struct net_device *net_dev) {
     (void)ethercat_monitor_create(&ecat_dev->monitor_dev, ecat_dev->minor);
     (void)ethercat_tun_device_create(&ecat_dev->tun_dev, ecat_dev->minor, net_dev->dev_addr);
 
+    // driver holds one reference; each open() takes another
+    kref_init(&ecat_dev->ref);
+
     return ecat_dev;
 
 error_exit:
@@ -245,13 +248,15 @@ error_exit:
 
 EXPORT_SYMBOL(ethercat_device_create);
 
-int ethercat_device_destroy(struct ethercat_device *ecat_dev) {
-    ethercat_tun_device_destroy(&ecat_dev->tun_dev);
-    ethercat_monitor_destroy(&ecat_dev->monitor_dev);
-
-    ecat_dev->net_dev->netdev_ops->ndo_stop(ecat_dev->net_dev);
-
+//! Release callback for the last reference of an EtherCAT device.
+/*!
+ * Frees the remaining resources. The hardware was already stopped by
+ * ethercat_device_destroy() at driver remove time.
+ */
+static void ethercat_device_release_ref(struct kref *ref) {
+    struct ethercat_device *ecat_dev = container_of(ref, struct ethercat_device, ref);
     unsigned long flags = 0u;
+
     spin_lock_irqsave(&ecat_dev->queue_lock, flags);
     while (!skb_queue_empty(&ecat_dev->rx_queue)) {
         dev_kfree_skb(skb_dequeue(&ecat_dev->rx_queue));
@@ -267,6 +272,41 @@ int ethercat_device_destroy(struct ethercat_device *ecat_dev) {
     device_destroy(ecat_chr_class, MKDEV(ecat_chr_major, ecat_dev->minor));
 
     kfree(ecat_dev);
+}
+
+//! Release a reference to an EtherCAT device.
+/*!
+ * The device is destroyed when the last reference is released.
+ * \param[in]   ecat_dev    Pointer to EtherCAT device.
+ */
+static void ethercat_device_put(struct ethercat_device *ecat_dev) {
+    if (ecat_dev) {
+        kref_put(&ecat_dev->ref, ethercat_device_release_ref);
+    }
+}
+
+//! Destructs an EtherCAT device (driver remove, phase 1).
+/*!
+ * Stops the network device (frees the IRQ, stops RX/TX), destroys the
+ * tun/monitor devices and releases the driver's reference. The device
+ * structure itself is freed in ethercat_device_release_ref() when the
+ * last reference (all open files) is released.
+ * \param[in]   ecat_dev    Pointer to EtherCAT device to destruct.
+ * \return 0 on success.
+ */
+int ethercat_device_destroy(struct ethercat_device *ecat_dev) {
+    // stop the NIC first: frees the IRQ and stops the RX/TX sources, so
+    // no ethercat_device_receive()/monitor frames can arrive while we
+    // tear the rest down
+    ecat_dev->net_dev->netdev_ops->ndo_stop(ecat_dev->net_dev);
+
+    ethercat_tun_device_destroy(&ecat_dev->tun_dev);
+    ethercat_monitor_destroy(&ecat_dev->monitor_dev);
+
+    // fail closed for file ops racing us, then drop the driver's reference
+    smp_store_release(&ecat_dev->removed, true);
+    ethercat_device_put(ecat_dev);
+
     return 0;
 }
 
@@ -389,6 +429,14 @@ static int ethercat_device_open(struct inode *inode, struct file *filp) {
 
     debug_pr_info("ethercat char dev driver: open called\n");
 
+    // take a reference first, then check: safe against a concurrent
+    // driver remove releasing the last reference
+    kref_get(&ecat_dev->ref);
+    if (smp_load_acquire(&ecat_dev->removed)) {
+        ethercat_device_put(ecat_dev);
+        return -ENODEV;
+    }
+
     ecat_dev->ethercat_polling = false;
 
     local_ret = ethercat_device_netdev_do_ioctl(ecat_dev, NULL, ETHERCAT_DEVICE_NET_DEVICE_GET_POLLING);
@@ -442,6 +490,9 @@ static int ethercat_device_release(struct inode *inode, struct file *filp) {
 
     debug_pr_info("libetherat char dev driver: release called\n");
 
+    // drop the reference taken in open(); frees the device if last
+    ethercat_device_put(ecat_dev);
+
     return 0;
 }
 
@@ -462,7 +513,9 @@ static ssize_t ethercat_device_read(struct file *filp, char *buff, size_t len, l
     struct ethercat_device *ecat_dev = (struct ethercat_device *)filp->private_data;
     unsigned long flags = 0u;
 
-    if (!netif_running(ecat_dev->net_dev)) {
+    if (smp_load_acquire(&ecat_dev->removed)) {
+        copy_len = -ENODEV;
+    } else if (!netif_running(ecat_dev->net_dev)) {
         copy_len = -ENETDOWN;
     } else if (!access_ok(buff, len)) {
         copy_len = -EFAULT;
@@ -549,7 +602,9 @@ static ssize_t ethercat_device_write(struct file *filp, const char *buff, size_t
     struct ethercat_device *ecat_dev = (struct ethercat_device *)filp->private_data;
     unsigned long flags = 0u;
 
-    if (!netif_running(ecat_dev->net_dev)) {
+    if (smp_load_acquire(&ecat_dev->removed)) {
+        ret = -ENODEV;
+    } else if (!netif_running(ecat_dev->net_dev)) {
         ret = -ENETDOWN;
     } else if (!access_ok(buff, len)) {
         ret = -EFAULT;
@@ -604,6 +659,10 @@ static long ethercat_device_unlocked_ioctl(struct file *filp, unsigned int num, 
     struct ethercat_device *ecat_dev;
 
     ecat_dev = (struct ethercat_device *)filp->private_data;
+
+    if (smp_load_acquire(&ecat_dev->removed)) {
+        return -ENODEV;
+    }
 
     switch (num) {
         case ETHERCAT_DEVICE_MONITOR_ENABLE: {

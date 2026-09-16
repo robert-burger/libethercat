@@ -33,6 +33,7 @@
 #include <linux/cdev.h>
 #include <linux/kdev_t.h>
 #include <linux/device.h>
+#include <linux/kref.h>
 #include <linux/swait.h>
 #include <linux/netdevice.h>
 #include <linux/etherdevice.h>
@@ -63,6 +64,8 @@ struct ethercat_device {
 
     struct monitor_dev monitor_dev;         //! \brief Monitor device (network device).
     struct tun_dev tun_dev;                 //! \brief TUN device for virtual network (e.g EoE).
+    bool removed;                           //! \brief Set at driver remove; file ops return -ENODEV.
+    struct kref ref;                        //! \brief Lifecycle refcount (driver ref + one per open file). Must stay last.
 };
 
 //! \brief Create an characted device node for provided network device.
@@ -79,8 +82,12 @@ struct ethercat_device *ethercat_device_create(struct net_device *net_dev);
  */
 void ethercat_device_sent_finished(struct ethercat_device *ecat_dev, struct sk_buff *skb);
 
-//! \brief Destructs an EtherCAT device.
+//! \brief Destructs an EtherCAT device (driver remove, phase 1).
 /*!
+ * Stops the network device (frees the IRQ, stops RX/TX), destroys the
+ * tun/monitor devices and releases the driver's reference. The device
+ * structure itself is freed when the last reference (all open files)
+ * is released.
  * \param[in]   ecat_dev    Pointer to EtherCAT device to destruct.
  * \return 0 on success.
  */
