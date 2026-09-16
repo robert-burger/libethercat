@@ -56,6 +56,13 @@ static struct class *ethercat_tun_class;
 static dev_t ethercat_tun_dev_num;
 u16 ethercat_tun_dev_major;
 
+// Base /16 network for tun device IPs (host order, 0xNNNNNNNN); device <minor>
+// gets <base>.<minor>.1/24. Default 0x0AC19000 (172.25.0.0) -> 172.25.<minor>.1,
+// matching the previous hardcoded value.
+static u32 tun_ip_base = 0x0AC19000;
+module_param(tun_ip_base, uint, 0444);
+MODULE_PARM_DESC(tun_ip_base, "Base /16 network for tun device IPs as 0xNNNNNNNN (host order; default 0x0AC19000 = 172.25.0.0); device <minor> gets <base>.<minor>.1/24");
+
 // forward declarations
 static int tun_open(struct net_device *dev);
 static int tun_stop(struct net_device *dev);
@@ -291,7 +298,8 @@ int ethercat_tun_device_create(struct tun_dev *tun_dev, int minor, const unsigne
     strncpy(ifr.ifr_name, dev->name, IFNAMSIZ - 1);
     struct sockaddr_in *addr = (struct sockaddr_in *)&ifr.ifr_addr;
     addr->sin_family = AF_INET;
-    addr->sin_addr.s_addr = htonl(0xAC190001 + (minor << 8)); // 172.25.X.1
+    __be32 tun_ip = htonl((tun_ip_base & 0xFFFF0000) + (minor << 8) + 1); // <base/16>.<minor>.1
+    addr->sin_addr.s_addr = tun_ip;
     err = fcn_devinet_ioctl(net, SIOCSIFADDR, &ifr);
     if (err) {
         pr_err("EtherCAT-TUN-Device %s: error setting IP address.\n", dev->name);
@@ -316,7 +324,7 @@ int ethercat_tun_device_create(struct tun_dev *tun_dev, int minor, const unsigne
         goto err_free;
     }
 
-    pr_info("EtherCAT-TUN-Device %s: IP-Adresse 172.25.%d.1/24 set.\n", dev->name, minor);
+    pr_info("EtherCAT-TUN-Device %s: IP %pI4/24 set.\n", dev->name, &tun_ip);
 #endif
 
     return 0;

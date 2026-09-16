@@ -35,6 +35,13 @@
 #include "ethercat_monitor.h"
 #include "ethercat_device.h"
 
+// Base /16 network for monitor device IPs (host order, 0xNNNNNNNN); device <minor>
+// gets <base>.<minor>.1/24. Default 0x0AC18000 (172.24.0.0) -> 172.24.<minor>.1,
+// matching the previous hardcoded value.
+static u32 monitor_ip_base = 0x0AC18000;
+module_param(monitor_ip_base, uint, 0444);
+MODULE_PARM_DESC(monitor_ip_base, "Base /16 network for monitor device IPs as 0xNNNNNNNN (host order; default 0x0AC18000 = 172.24.0.0); device <minor> gets <base>.<minor>.1/24");
+
 // forward declarations
 static int ethercat_monitor_open(struct net_device *dev);
 static int ethercat_monitor_stop(struct net_device *dev);
@@ -146,7 +153,8 @@ int ethercat_monitor_create(struct monitor_dev *monitor_dev, u16 minor) {
         strncpy(ifr.ifr_name, monitor_name, IFNAMSIZ - 1);
         struct sockaddr_in *addr = (struct sockaddr_in *)&ifr.ifr_addr;
         addr->sin_family = AF_INET;
-        addr->sin_addr.s_addr = htonl(0xAC180001 + (minor << 8)); // 172.24.X.1
+        __be32 monitor_ip = htonl((monitor_ip_base & 0xFFFF0000) + (minor << 8) + 1); // <base/16>.<minor>.1
+        addr->sin_addr.s_addr = monitor_ip;
         err = fcn_devinet_ioctl(net, SIOCSIFADDR, &ifr);
         if (err) {
             pr_err("EtherCAT-Monitor-Device %s: error setting IP address.\n", monitor_name);
