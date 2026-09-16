@@ -64,6 +64,7 @@ static int          ethercat_device_open   (struct inode *inode, struct file *fi
 static int          ethercat_device_release(struct inode *inode, struct file *file);
 static ssize_t      ethercat_device_read   (struct file *filp, char *buff, size_t len, loff_t *off);
 static ssize_t      ethercat_device_write  (struct file *filp, const char *buff, size_t len, loff_t *off);
+static unsigned int ethercat_device_poll   (struct file *filp, poll_table *wait);
 static long         ethercat_device_unlocked_ioctl(struct file *file, unsigned int num, unsigned long params);
 static int          ethercat_device_netdev_do_ioctl(struct ethercat_device *ecat_dev, struct ifreq *ifr, int cmd);
 static int          dummy_fcn_devinet_ioctl(struct net *net, unsigned int cmd, void __user *arg);
@@ -73,7 +74,8 @@ static struct file_operations ethercat_device_fops = {
     .release        = ethercat_device_release,
     .read           = ethercat_device_read,
     .write          = ethercat_device_write,
-    .unlocked_ioctl = ethercat_device_unlocked_ioctl
+    .unlocked_ioctl = ethercat_device_unlocked_ioctl,
+    .poll           = ethercat_device_poll
 };
 
 static dev_t ecat_chr_dev;
@@ -238,6 +240,7 @@ struct ethercat_device *ethercat_device_create(struct net_device *net_dev) {
     // init skb queues and wait queue
     spin_lock_init(&ecat_dev->queue_lock);
     init_swait_queue_head(&ecat_dev->rx_wait);
+    init_waitqueue_head(&ecat_dev->poll_wait);
     skb_queue_head_init(&ecat_dev->rx_queue);
     skb_queue_head_init(&ecat_dev->skb_queue_free);
 
@@ -350,6 +353,7 @@ int ethercat_device_destroy(struct ethercat_device *ecat_dev) {
 
     // fail closed for file ops racing us, then drop the driver's reference
     smp_store_release(&ecat_dev->removed, true);
+    wake_up_interruptible(&ecat_dev->poll_wait);
     ethercat_device_put(ecat_dev);
 
     return 0;
@@ -420,9 +424,9 @@ void ethercat_device_receive(struct ethercat_device *ecat_dev, const void *data,
         debug_print_frame("ethercat char dev driver: received", skb->data, skb->len);
 
         if (ecat_dev->ethercat_polling == false) {
-            ecat_dev->poll_mask |= POLLIN | POLLRDNORM;
             swake_up_one(&ecat_dev->rx_wait);
         }
+        wake_up_interruptible(&ecat_dev->poll_wait);
     }
     
     spin_unlock_irqrestore(&ecat_dev->queue_lock, flags);
@@ -652,6 +656,36 @@ static ssize_t ethercat_device_read(struct file *filp, char *buff, size_t len, l
     }
 
     return copy_len;
+}
+
+//! driver poll function
+/*  Called when a process polls/selects on the device file.
+ *  Reports POLLIN when a received frame is queued, POLLHUP once the
+ *  device has been removed.
+ *
+ * @param[in]   filp    Pointer to open file.
+ * @param[in]   wait    Poll table to register the wait queue on.
+ * @return poll event mask.
+ */
+static unsigned int ethercat_device_poll(struct file *filp, poll_table *wait)
+{
+    struct ethercat_device *ecat_dev = (struct ethercat_device *)filp->private_data;
+    unsigned int mask = 0;
+    unsigned long flags;
+
+    poll_wait(filp, &ecat_dev->poll_wait, wait);
+
+    if (smp_load_acquire(&ecat_dev->removed)) {
+        return POLLHUP;
+    }
+
+    spin_lock_irqsave(&ecat_dev->queue_lock, flags);
+    if (!skb_queue_empty(&ecat_dev->rx_queue)) {
+        mask |= POLLIN | POLLRDNORM;
+    }
+    spin_unlock_irqrestore(&ecat_dev->queue_lock, flags);
+
+    return mask;
 }
 
 //! driver read function

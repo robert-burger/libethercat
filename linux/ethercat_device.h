@@ -49,7 +49,8 @@ struct ethercat_device {
     struct cdev cdev;                       //! \brief Linux character device.
     struct device *dev;                     //! \brief Linux device node in filesystem.
     unsigned minor;                         //! \brief Assigned device minor number.
-    struct swait_queue_head rx_wait;        //! \brief Waitqueue for irq mode.
+    struct swait_queue_head rx_wait;        //! \brief Waitqueue for irq mode (exclusive blocking reader).
+    wait_queue_head_t poll_wait;            //! \brief Waitqueue for poll()/select() waiters.
     spinlock_t queue_lock;
     struct sk_buff_head skb_queue_free;     //! \brief Free sk_buff for send or receive.
     struct sk_buff_head rx_queue;           //! \brief sk_buff queeu with received skb's.
@@ -57,7 +58,6 @@ struct ethercat_device {
     struct net_device *net_dev;             //! \brief Assigned network hardware device.
 
     uint8_t link_state;                     //! \brief Identifier if we have link.
-    unsigned int poll_mask;                 //! \brief Receive poll mask.
 
     bool ethercat_polling;                  //! \brief EtherCAT polling mode (no irq's)
     uint64_t rx_timeout_ns;                 //! \brief Timeout in polling mode.
