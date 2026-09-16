@@ -300,6 +300,13 @@ void ethercat_device_receive(struct ethercat_device *ecat_dev, const void *data,
     struct sk_buff *skb;
     unsigned long flags = 0u;
 
+    if (size > ETH_FRAME_LEN) {
+        pr_warn_ratelimited("EtherCAT-Char-Device %s: dropping oversized frame (size %zu > %d)\n",
+                            ecat_dev->net_dev->name, size, ETH_FRAME_LEN);
+        ecat_dev->net_dev->stats.rx_length_errors++;
+        return;
+    }
+
     spin_lock_irqsave(&ecat_dev->queue_lock, flags);
 
     skb = skb_dequeue(&ecat_dev->skb_queue_free); 
