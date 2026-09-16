@@ -127,8 +127,17 @@ static int ethercat_device_init(void) {
 #else
     ecat_chr_class = class_create(THIS_MODULE, "ecat");
 #endif
+    if (IS_ERR(ecat_chr_class)) {
+        pr_err("EtherCAT-Char-Device: class_create failed\n");
+        ret = PTR_ERR(ecat_chr_class);
+        ecat_chr_class = NULL;
+        return ret;
+    }
+
     if ((ret = alloc_chrdev_region(&ecat_chr_dev, 0, ecat_chr_cnt, "ecat")) < 0) {
-        pr_info("cannot obtain major nr!\n");
+        pr_err("EtherCAT-Char-Device: cannot obtain major nr!\n");
+        class_destroy(ecat_chr_class);
+        ecat_chr_class = NULL;
         return ret;
     }
 
@@ -145,15 +154,22 @@ static int ethercat_device_init(void) {
     fcn_devinet_ioctl_t fcn_tmp = NULL;
 
     if (fcn_kallsyms_lookup_name) { fcn_tmp = (fcn_devinet_ioctl_t)fcn_kallsyms_lookup_name("devinet_ioctl"); }
-    if (fcn_tmp) { 
+    if (fcn_tmp) {
         pr_info("EtherCAT-Tun-Device: Success getting func pointer for \"devinet_ioctl\".\n");
-        fcn_devinet_ioctl = fcn_tmp; 
+        fcn_devinet_ioctl = fcn_tmp;
     } else {
         pr_warn("EtherCAT-Tun-Device: Failed getting func pointer for \"devinet_ioctl\". Setting IP and bringing tun inferface UP not available.\n");
     }
 #endif
 
-    ethercat_tun_init();
+    ret = ethercat_tun_init();
+    if (ret) {
+        pr_err("EtherCAT-Char-Device: tun init failed (%d)\n", ret);
+        unregister_chrdev_region(ecat_chr_dev, ecat_chr_cnt);
+        class_destroy(ecat_chr_class);
+        ecat_chr_class = NULL;
+        return ret;
+    }
 
     return 0;
 }
@@ -178,30 +194,41 @@ struct ethercat_device *ethercat_device_create(struct net_device *net_dev) {
     struct ethercat_device *ecat_dev;
     int ret = 0;
     unsigned i = 0;
+    char old_name[IFNAMSIZ];
 
     pr_info("EtherCAT-Char-Device: creating.\n");
 
-    ecat_dev = kmalloc(sizeof(struct ethercat_device), GFP_KERNEL);
+    ecat_dev = kzalloc(sizeof(struct ethercat_device), GFP_KERNEL);
     if (!ecat_dev) {
         pr_err("error allocating EtherCAT device\n");
-        goto error_exit;
+        return NULL;
     }
 
     ecat_dev->net_dev = net_dev;
     ecat_dev->link_state = 0;
     ecat_dev->minor = atomic_fetch_inc(&ecat_chr_minor);
 
+    // remember the original name so we can restore it on failure (the
+    // driver may register the netdev as a normal interface afterwards)
+    snprintf(old_name, sizeof(old_name), "%s", net_dev->name);
+
     cdev_init(&ecat_dev->cdev, &ethercat_device_fops);
     ecat_dev->cdev.owner  = THIS_MODULE;
     ecat_dev->cdev.ops    = &ethercat_device_fops;
     if ((ret = cdev_add(&ecat_dev->cdev, MKDEV(ecat_chr_major, ecat_dev->minor), 1)) != 0) {
         pr_err("EtherCAT-Char-Devices ecat%d: error %d adding char devices!", ecat_dev->minor, ret);
-        goto error_exit;
-    } else {
-        // create device node in /dev filesystem
-        ecat_dev->dev = device_create(ecat_chr_class, NULL, 
-                MKDEV(ecat_chr_major, ecat_dev->minor), ecat_dev, 
-                "ecat%d", ecat_dev->minor);
+        goto err_free;
+    }
+
+    // create device node in /dev filesystem
+    ecat_dev->dev = device_create(ecat_chr_class, NULL,
+            MKDEV(ecat_chr_major, ecat_dev->minor), ecat_dev,
+            "ecat%d", ecat_dev->minor);
+    if (IS_ERR(ecat_dev->dev)) {
+        pr_err("EtherCAT-Char-Device ecat%d: error %ld creating device file!\n",
+               ecat_dev->minor, PTR_ERR(ecat_dev->dev));
+        ecat_dev->dev = NULL;
+        goto err_cdev_del;
     }
 
     snprintf(net_dev->name, IFNAMSIZ, "ecat%d", ecat_dev->minor);
@@ -217,32 +244,50 @@ struct ethercat_device *ethercat_device_create(struct net_device *net_dev) {
         struct sk_buff *skb = dev_alloc_skb(ETH_FRAME_LEN_PAGE_SIZE);
         if (!skb) {
             pr_err("EtherCAT-Char-Device %s: error allocating device socket buffer!\n", net_dev->name);
-            goto error_exit;
+            goto err_free_skbs;
         }
 
         skb->len = 0;
         skb_queue_tail(&ecat_dev->skb_queue_free, skb);
     }
 
-    ecat_dev->net_dev->netdev_ops->ndo_open(ecat_dev->net_dev);
+    ret = ecat_dev->net_dev->netdev_ops->ndo_open(ecat_dev->net_dev);
+    if (ret) {
+        pr_err("EtherCAT-Char-Device %s: error %d opening net device!\n", net_dev->name, ret);
+        goto err_free_skbs;
+    }
 
-    (void)ethercat_monitor_create(&ecat_dev->monitor_dev, ecat_dev->minor);
-    (void)ethercat_tun_device_create(&ecat_dev->tun_dev, ecat_dev->minor, net_dev->dev_addr);
+    ret = ethercat_monitor_create(&ecat_dev->monitor_dev, ecat_dev->minor);
+    if (ret) {
+        pr_err("EtherCAT-Char-Device %s: error creating monitor device!\n", net_dev->name);
+        goto err_ndo_stop;
+    }
+
+    ret = ethercat_tun_device_create(&ecat_dev->tun_dev, ecat_dev->minor, net_dev->dev_addr);
+    if (ret) {
+        pr_err("EtherCAT-Char-Device %s: error creating tun device!\n", net_dev->name);
+        ethercat_monitor_destroy(&ecat_dev->monitor_dev);
+        goto err_ndo_stop;
+    }
 
     // driver holds one reference; each open() takes another
     kref_init(&ecat_dev->ref);
 
     return ecat_dev;
 
-error_exit:
-    if (ecat_dev) {
-        while (!skb_queue_empty(&ecat_dev->skb_queue_free)) {
-            dev_kfree_skb(skb_dequeue(&ecat_dev->skb_queue_free));
-        }
-
-        kfree(ecat_dev);
+err_ndo_stop:
+    ecat_dev->net_dev->netdev_ops->ndo_stop(ecat_dev->net_dev);
+err_free_skbs:
+    while (!skb_queue_empty(&ecat_dev->skb_queue_free)) {
+        dev_kfree_skb(skb_dequeue(&ecat_dev->skb_queue_free));
     }
-
+err_device_destroy:
+    device_destroy(ecat_chr_class, MKDEV(ecat_chr_major, ecat_dev->minor));
+err_cdev_del:
+    cdev_del(&ecat_dev->cdev);
+err_free:
+    snprintf(net_dev->name, IFNAMSIZ, "%s", old_name);
+    kfree(ecat_dev);
     return NULL;
 }
 
@@ -792,10 +837,16 @@ static long ethercat_device_unlocked_ioctl(struct file *filp, unsigned int num, 
 /*! 
  */
 int  ethercat_init(void) {
+    int ret;
+
     pr_info("EtherCAT-Char-Device: initiliazing\n");
 
     /* init hardware driver */
-    ethercat_device_init();
+    ret = ethercat_device_init();
+    if (ret) {
+        pr_err("EtherCAT-Char-Device: init failed (%d)\n", ret);
+        return ret;
+    }
 
     return 0;
 }

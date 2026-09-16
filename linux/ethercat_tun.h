@@ -43,6 +43,7 @@ struct tun_dev {
     struct net_device *dev;
     struct cdev cdev;
     char name[TUN_DEV_NAME_MAX_LENGTH];
+    int minor;                  //! \brief Minor number (for the /dev node devt)
 
     spinlock_t rx_lock;         //! \brief Protects rx_queue (softirq xmit vs. process read/poll)
     struct sk_buff_head rx_queue;

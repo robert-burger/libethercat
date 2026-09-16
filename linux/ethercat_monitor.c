@@ -125,6 +125,8 @@ int ethercat_monitor_create(struct monitor_dev *monitor_dev, u16 minor) {
 
         if ((ret = register_netdev(monitor_dev->net_dev))) {
             pr_err("EtherCAT-Monitor-Device %s: error registering monitor net device!\n", monitor_name);
+            free_netdev(monitor_dev->net_dev);
+            monitor_dev->net_dev = NULL;
             ret = -1;
         } else {
             netif_carrier_off(monitor_dev->net_dev);
