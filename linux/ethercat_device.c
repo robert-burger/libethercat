@@ -361,10 +361,12 @@ EXPORT_SYMBOL(ethercat_device_destroy);
 void ethercat_device_set_link(struct ethercat_device *ecat_dev, bool link) {
     if (ecat_dev->link_state != link) {
         if (link) {
+            netif_carrier_on(ecat_dev->net_dev);
             netif_start_queue(ecat_dev->net_dev);
             set_bit(__LINK_STATE_START, &ecat_dev->net_dev->state);
         } else {
             netif_stop_queue(ecat_dev->net_dev);
+            netif_carrier_off(ecat_dev->net_dev);
             clear_bit(__LINK_STATE_START, &ecat_dev->net_dev->state);
         }
 
