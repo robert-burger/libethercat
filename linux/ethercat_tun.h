@@ -44,6 +44,7 @@ struct tun_dev {
     struct cdev cdev;
     char name[TUN_DEV_NAME_MAX_LENGTH];
 
+    spinlock_t rx_lock;         //! \brief Protects rx_queue (softirq xmit vs. process read/poll)
     struct sk_buff_head rx_queue;
     wait_queue_head_t rx_wait;
 };

@@ -49,6 +49,9 @@
 #define DEVICE_NAME "ecat_tun"
 #define MAJOR_NUM 240
 
+// bound the rx_queue so an unread tun device cannot exhaust memory
+#define TUN_RX_QUEUE_MAX 1000
+
 static struct class *ethercat_tun_class;
 static dev_t ethercat_tun_dev_num;
 u16 ethercat_tun_dev_major;
@@ -70,11 +73,14 @@ ssize_t ethercat_tun_chrdev_read(struct file *file, char __user *buf, size_t len
 {
     struct tun_dev *tun = file->private_data;
     struct sk_buff *skb;
+    unsigned long flags;
 
+    spin_lock_irqsave(&tun->rx_lock, flags);
     skb = skb_dequeue(&tun->rx_queue);
+    spin_unlock_irqrestore(&tun->rx_lock, flags);
     if (!skb)
-        return 0;
-    
+        return -EAGAIN;
+
     len = min(len, skb->len);
     if (copy_to_user(buf, skb->data, len)) {
         kfree_skb(skb);
@@ -91,6 +97,9 @@ ssize_t ethercat_tun_chrdev_write(struct file *file, const char __user *buf, siz
     struct sk_buff *skb;
     unsigned char *tmp = NULL;
 
+    if (len > ETH_FRAME_LEN)
+        return -EINVAL;
+
     skb = alloc_skb(len, GFP_KERNEL);
     if (!skb)
         return -ENOMEM;
@@ -104,7 +113,7 @@ ssize_t ethercat_tun_chrdev_write(struct file *file, const char __user *buf, siz
     skb->dev = tun->dev;
     skb->pkt_type = PACKET_HOST;
     skb->protocol = eth_type_trans(skb, tun->dev);
-    skb->ip_summed = CHECKSUM_UNNECESSARY;
+    skb->ip_summed = CHECKSUM_NONE; // user-supplied data, checksums not verified
 
     netif_receive_skb(skb);
 
@@ -115,13 +124,16 @@ unsigned int ethercat_tun_chrdev_poll(struct file *file, poll_table *wait)
 {
     struct tun_dev *tun = file->private_data;
     unsigned int mask = 0;
+    unsigned long flags;
 
     poll_wait(file, &tun->rx_wait, wait);
 
     // Check rx_queue for packets
+    spin_lock_irqsave(&tun->rx_lock, flags);
     if (!skb_queue_empty(&tun->rx_queue)) {
         mask |= POLLIN | POLLRDNORM;  // data is available to be read.
     }
+    spin_unlock_irqrestore(&tun->rx_lock, flags);
 
     return mask;
 }
@@ -165,8 +177,18 @@ int tun_stop(struct net_device *dev)
 netdev_tx_t tun_start_xmit(struct sk_buff *skb, struct net_device *dev)
 {
     struct tun_dev *tun = *((struct tun_dev **)netdev_priv(dev));
+    unsigned long flags;
 
+    spin_lock_irqsave(&tun->rx_lock, flags);
+    if (skb_queue_len(&tun->rx_queue) >= TUN_RX_QUEUE_MAX) {
+        // queue full: drop, do not requeue (no NAPI/retry on this device)
+        spin_unlock_irqrestore(&tun->rx_lock, flags);
+        dev->stats.tx_dropped++;
+        kfree_skb(skb);
+        return NETDEV_TX_OK;
+    }
     skb_queue_tail(&tun->rx_queue, skb);
+    spin_unlock_irqrestore(&tun->rx_lock, flags);
     wake_up_interruptible(&tun->rx_wait);
 
     // Statistics
@@ -202,6 +224,8 @@ int ethercat_tun_device_create(struct tun_dev *tun_dev, int minor, const unsigne
     snprintf(tun_dev->name, TUN_DEV_NAME_MAX_LENGTH, DEVICE_NAME "%d", minor);
 
     pr_info("EtherCAT-Tun-Device %s: creating\n", tun_dev->name);
+
+    spin_lock_init(&tun_dev->rx_lock);
 
     // Initialisiere cdev
     cdev_init(&tun_dev->cdev, &fops);
