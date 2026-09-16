@@ -4008,7 +4008,7 @@ static void igb_remove(struct pci_dev *pdev)
 	 */
 	del_timer_sync(&adapter->watchdog_timer);
 
-	if (adapter->ecat_dev) {
+	if (adapter->is_ecat) {
 		ethercat_device_destroy(adapter->ecat_dev);
 		adapter->ecat_dev = NULL;
 	}
@@ -4278,7 +4278,7 @@ static int __igb_open(struct net_device *netdev, bool resuming)
 
 	netif_carrier_off(netdev);
 	
-	if (adapter->ecat_dev) {
+	if (adapter->is_ecat) {
 		ethercat_device_set_link(adapter->ecat_dev, 0);
 	}
 
@@ -5827,7 +5827,7 @@ no_wait:
 		}
 	}
 
-	if (adapter->ecat_dev) {
+	if (adapter->is_ecat) {
 		if (!netif_carrier_ok(netdev)) {
 			ethercat_device_set_link(adapter->ecat_dev, 0);
 		} else {
@@ -5859,7 +5859,7 @@ no_wait:
 		set_bit(IGB_RING_FLAG_TX_DETECT_HANG, &tx_ring->flags);
 	}
 
-	if (!adapter->ecat_dev || !adapter->ethercat_polling) {
+	if (!adapter->is_ecat || !adapter->ethercat_polling) {
 		/* Cause software interrupt to ensure Rx ring is cleaned */
 		if (adapter->flags & IGB_FLAG_HAS_MSIX) {
 			u32 eics = 0;
@@ -5925,7 +5925,7 @@ static void igb_update_ring_itr(struct igb_q_vector *q_vector)
 	 * ints/sec - ITR timer value of 120 ticks.
 	 */
 	if (adapter->link_speed != SPEED_1000) {
-		if (adapter->ecat_dev) {
+		if (adapter->is_ecat) {
 			new_val = IGB_20K_ITR;
 		} else {
 			new_val = IGB_4K_ITR;
@@ -6482,7 +6482,7 @@ static int igb_tx_map(struct igb_ring *tx_ring,
 	/* Make sure there is space in the ring for the next send. */
 	igb_maybe_stop_tx(tx_ring, DESC_NEEDED);
 
-	if (likely(adapter->ecat_dev)) {
+	if (likely(adapter->is_ecat)) {
 		writel(i, tx_ring->tail);
 		wmb();
 	} else {

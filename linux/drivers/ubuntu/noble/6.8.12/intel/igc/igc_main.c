@@ -5781,7 +5781,7 @@ no_wait:
 		}
 	}
 
-	if (adapter->ecat_dev) {
+	if (adapter->is_ecat) {
 		if (!netif_carrier_ok(netdev)) {
 			ethercat_device_set_link(adapter->ecat_dev, 0);
 		} else {
@@ -5814,7 +5814,7 @@ no_wait:
 		set_bit(IGC_RING_FLAG_TX_DETECT_HANG, &tx_ring->flags);
 	}
 
-	if (!adapter->ecat_dev || !adapter->ethercat_polling) {
+	if (!adapter->is_ecat || !adapter->ethercat_polling) {
 		/* Cause software interrupt to ensure Rx ring is cleaned */
 		if (adapter->flags & IGC_FLAG_HAS_MSIX) {
 			u32 eics = 0;
@@ -7345,7 +7345,7 @@ static void igc_remove(struct pci_dev *pdev)
 	 */
 	del_timer_sync(&adapter->watchdog_timer);
 
-	if (adapter->ecat_dev) {
+	if (adapter->is_ecat) {
 		ethercat_device_destroy(adapter->ecat_dev);
 		adapter->ecat_dev = NULL;
 	}

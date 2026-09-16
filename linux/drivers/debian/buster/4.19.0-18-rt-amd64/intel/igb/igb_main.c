@@ -3808,7 +3808,7 @@ static void igb_remove(struct pci_dev *pdev)
 	 */
 	del_timer_sync(&adapter->watchdog_timer);
 
-	if (adapter->ecat_dev) {
+	if (adapter->is_ecat) {
 		ethercat_device_destroy(adapter->ecat_dev);
 		adapter->ecat_dev = NULL;
 	}
@@ -5423,7 +5423,7 @@ static void igb_watchdog_task(struct work_struct *work)
 	link = igb_has_link(adapter);
 
 	if (likely(adapter->is_ecat)) {
-		if (adapter->ecat_dev) {
+		if (adapter->is_ecat) {
 			ethercat_device_set_link(adapter->ecat_dev, link);
 		}
 	
@@ -5678,7 +5678,7 @@ static void igb_update_ring_itr(struct igb_q_vector *q_vector)
 	 * ints/sec - ITR timer value of 120 ticks.
 	 */
 	if (adapter->link_speed != SPEED_1000) {
-		if (adapter->ecat_dev) {
+		if (adapter->is_ecat) {
 			new_val = IGB_20K_ITR;
 		} else {
 			new_val = IGB_4K_ITR;
@@ -6236,7 +6236,7 @@ static int igb_tx_map(struct igb_ring *tx_ring,
 	/* Make sure there is space in the ring for the next send. */
 	igb_maybe_stop_tx(tx_ring, DESC_NEEDED);
 
-	if (likely(adapter->ecat_dev)) {
+	if (likely(adapter->is_ecat)) {
 		writel(i, tx_ring->tail);
 		wmb();
 	} else {
@@ -8591,7 +8591,7 @@ static int igb_clean_rx_irq(struct igb_q_vector *q_vector, const int budget)
 
 		rx_buffer = igb_get_rx_buffer(rx_ring, size);
 
-		if (likely(adapter->ecat_dev)) {
+		if (likely(adapter->is_ecat)) {
 			if (size > 0) {
 				unsigned char *va = page_address(rx_buffer->page) + rx_buffer->page_offset;
 				prefetch(va);

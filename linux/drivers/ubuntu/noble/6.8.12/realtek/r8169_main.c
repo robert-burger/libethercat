@@ -4410,8 +4410,7 @@ static void rtl_tx(struct net_device *dev, struct rtl8169_private *tp,
 			if (skb) {
 				pkts_compl++;
 				bytes_compl += skb->len;
-				if (tp->ecat_dev)
-					ethercat_device_sent_finished(tp->ecat_dev, skb);
+				ethercat_device_sent_finished(tp->ecat_dev, skb);
 				tp->tx_skb[entry].skb = NULL;
 			}
 		}
@@ -5697,7 +5696,7 @@ static int rtl_init_one(struct pci_dev *pdev, const struct pci_device_id *ent)
 		}
 	}
 
-	if (!tp->ecat_dev) {
+	if (!tp->is_ecat) {
 		rc = register_netdev(dev);
 		if (rc)
 			return rc;

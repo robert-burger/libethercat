@@ -5619,7 +5619,7 @@ static void igc_watchdog_task(struct work_struct *work)
 	link = igc_has_link(adapter);
 
 	if (likely(adapter->is_ecat)) {
-		if (adapter->ecat_dev) {
+		if (adapter->is_ecat) {
 			ethercat_device_set_link(adapter->ecat_dev, link);
 		}
 	
@@ -7093,7 +7093,7 @@ static void igc_remove(struct pci_dev *pdev)
 	 */
 	del_timer_sync(&adapter->watchdog_timer);
 
-	if (adapter->ecat_dev) {
+	if (adapter->is_ecat) {
 		ethercat_device_destroy(adapter->ecat_dev);
 		adapter->ecat_dev = NULL;
 	}
