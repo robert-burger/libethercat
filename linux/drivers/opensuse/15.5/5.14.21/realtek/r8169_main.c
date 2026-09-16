@@ -4474,11 +4474,12 @@ static void rtl_tx(struct net_device *dev, struct rtl8169_private *tp,
 
 		while (tp->cur_tx != tp->dirty_tx) {
 			unsigned int entry = tp->dirty_tx % NUM_TX_DESC;
-			smp_store_mb(tp->dirty_tx, (entry + 1) % NUM_TX_DESC);
 
 			status = le32_to_cpu(tp->TxDescArray[entry].opts1);
 			if (status & DescOwn)
 				break;
+
+			smp_store_mb(tp->dirty_tx, (entry + 1) % NUM_TX_DESC);
 
 			skb = tp->tx_skb[entry].skb;
 			rtl8169_unmap_tx_skb(tp, entry);
@@ -4486,14 +4487,16 @@ static void rtl_tx(struct net_device *dev, struct rtl8169_private *tp,
 			if (skb) {
 				pkts_compl++;
 				bytes_compl += skb->len;
+				ethercat_device_sent_finished(tp->ecat_dev, skb);
+				tp->tx_skb[entry].skb = NULL;
 			}
 		}
-		
-		if (tp->cur_tx != dirty_tx) {
+
+		if (tp->cur_tx != tp->dirty_tx) {
 			rtl8169_doorbell(tp);
 		}
-		
-		return; 
+
+		return;
 	}
 
 	dirty_tx = tp->dirty_tx;
