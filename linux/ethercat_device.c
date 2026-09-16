@@ -789,7 +789,11 @@ static long ethercat_device_unlocked_ioctl(struct file *filp, unsigned int num, 
             struct netlink_ext_ack extack;
             u32 rx_usecs_low = 0u;
 
-            if (__copy_from_user(&rx_usecs_low, (void *)arg, sizeof(uint32_t))) {
+            if (!ecat_dev->net_dev->ethtool_ops ||
+                !ecat_dev->net_dev->ethtool_ops->get_coalesce ||
+                !ecat_dev->net_dev->ethtool_ops->set_coalesce) {
+                ret = -EOPNOTSUPP;
+            } else if (__copy_from_user(&rx_usecs_low, (void *)arg, sizeof(uint32_t))) {
                 ret = -EFAULT;
             } else {
                 ecat_dev->net_dev->ethtool_ops->get_coalesce(
@@ -798,7 +802,7 @@ static long ethercat_device_unlocked_ioctl(struct file *filp, unsigned int num, 
 
                 ec.rx_coalesce_usecs_low = rx_usecs_low;
 
-                ecat_dev->net_dev->ethtool_ops->set_coalesce(
+                ret = ecat_dev->net_dev->ethtool_ops->set_coalesce(
                         ecat_dev->net_dev,
                         &ec, &kernel_coal, &extack);
             }
@@ -810,7 +814,11 @@ static long ethercat_device_unlocked_ioctl(struct file *filp, unsigned int num, 
             struct netlink_ext_ack extack;
             u32 tx_usecs_low = 0u;
 
-            if (__copy_from_user(&tx_usecs_low, (void *)arg, sizeof(uint32_t))) {
+            if (!ecat_dev->net_dev->ethtool_ops ||
+                !ecat_dev->net_dev->ethtool_ops->get_coalesce ||
+                !ecat_dev->net_dev->ethtool_ops->set_coalesce) {
+                ret = -EOPNOTSUPP;
+            } else if (__copy_from_user(&tx_usecs_low, (void *)arg, sizeof(uint32_t))) {
                 ret = -EFAULT;
             } else {
                 ecat_dev->net_dev->ethtool_ops->get_coalesce(
@@ -819,11 +827,10 @@ static long ethercat_device_unlocked_ioctl(struct file *filp, unsigned int num, 
 
                 ec.tx_coalesce_usecs_low = tx_usecs_low;
 
-                ecat_dev->net_dev->ethtool_ops->set_coalesce(
+                ret = ecat_dev->net_dev->ethtool_ops->set_coalesce(
                         ecat_dev->net_dev,
                         &ec, &kernel_coal, &extack);
             }
-            break;
             break;
         }
         default:
