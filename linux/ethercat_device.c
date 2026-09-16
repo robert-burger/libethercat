@@ -827,6 +827,7 @@ static long ethercat_device_unlocked_ioctl(struct file *filp, unsigned int num, 
             break;
         }
         default:
+            ret = -ENOTTY;
             break;
     }
 
