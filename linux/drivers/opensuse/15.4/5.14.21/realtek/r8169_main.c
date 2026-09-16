@@ -620,6 +620,8 @@ struct rtl8169_private {
 	u32 irq_mask;
 	struct clk *clk;
 	spinlock_t lock;        /* spin lock flag */
+	/* serializes ecat ring cleaning (IRQ poll vs. DO_POLL ioctls) */
+	spinlock_t ecat_clean_lock;
 
 	struct {
 		DECLARE_BITMAP(flags, RTL_FLAG_MAX);
@@ -4733,16 +4735,19 @@ int rtl8169_poll(struct napi_struct *napi, int budget)
 	struct net_device *dev = tp->dev;
 	int work_done;
 	unsigned long flags;
+	unsigned long cflags;
 
 	if (likely(tp->is_ecat)) {
+		spin_lock_irqsave(&tp->ecat_clean_lock, cflags);
 		spin_lock_irqsave(&tp->lock, flags);
 		rtl_tx(dev, tp, budget);
 		spin_unlock_irqrestore(&tp->lock, flags);
+		work_done = rtl_rx(dev, tp, budget);
+		spin_unlock_irqrestore(&tp->ecat_clean_lock, cflags);
 	} else {
 		rtl_tx(dev, tp, budget);
+		work_done = rtl_rx(dev, tp, budget);
 	}
-
-	work_done = rtl_rx(dev, tp, budget);
 
 	if (likely(tp->is_ecat) || (work_done < budget && napi_complete_done(napi, work_done)))
 		rtl_irq_enable(tp);
@@ -5171,12 +5176,15 @@ static int rtl_do_ioctl(struct net_device *netdev, struct ifreq *ifr, int cmd)
 		case ETHERCAT_DEVICE_NET_DEVICE_DO_POLL_TX: {
 			struct rtl8169_private *tp = netdev_priv(netdev);
 			struct net_device *dev = tp->dev;
+			unsigned long flags;
 
 			if (!tp->is_ecat) {
 				return -EOPNOTSUPP;
 			}
 
+			spin_lock_irqsave(&tp->ecat_clean_lock, flags);
 			rtl_tx(dev, tp, 64);
+			spin_unlock_irqrestore(&tp->ecat_clean_lock, flags);
 
 			return (tp->cur_tx != tp->dirty_tx) ? 1 : 0;
 		}
@@ -5185,13 +5193,16 @@ static int rtl_do_ioctl(struct net_device *netdev, struct ifreq *ifr, int cmd)
 			struct net_device *dev = tp->dev;
 			int work_done;
 			int budget = 64;
+			unsigned long flags;
 
 			if (!tp->is_ecat) {
 				return -EOPNOTSUPP;
 			}
 
+			spin_lock_irqsave(&tp->ecat_clean_lock, flags);
 			rtl_tx(dev, tp, budget);
 			work_done = rtl_rx(dev, tp, budget);
+			spin_unlock_irqrestore(&tp->ecat_clean_lock, flags);
 
 			if (work_done >= budget)
 				return 1;
@@ -5753,6 +5764,7 @@ static int rtl_init_one(struct pci_dev *pdev, const struct pci_device_id *ent)
 		return rc;
 
 	spin_lock_init(&tp->lock);
+	spin_lock_init(&tp->ecat_clean_lock);
 
 	/* check if we should use this one as EtherCAT device 
 	*/ 

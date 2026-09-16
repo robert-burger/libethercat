@@ -4197,6 +4197,7 @@ static int igb_sw_init(struct igb_adapter *adapter)
 
 	spin_lock_init(&adapter->nfc_lock);
 	spin_lock_init(&adapter->stats64_lock);
+	spin_lock_init(&adapter->ecat_clean_lock);
 
 	/* init spinlock to avoid concurrency of VF resources */
 	spin_lock_init(&adapter->vfs_lock);
@@ -8425,11 +8426,15 @@ static int igb_poll(struct napi_struct *napi, int budget)
 						     napi);
 	bool clean_complete = true;
 	int work_done = 0;
+	unsigned long flags;
 
 #ifdef CONFIG_IGB_DCA
 	if (q_vector->adapter->flags & IGB_FLAG_DCA_ENABLED)
 		igb_update_dca(q_vector);
 #endif
+	if (q_vector->adapter->is_ecat)
+		spin_lock_irqsave(&q_vector->adapter->ecat_clean_lock, flags);
+
 	if (q_vector->tx.ring)
 		clean_complete = igb_clean_tx_irq(q_vector, budget);
 
@@ -8440,6 +8445,9 @@ static int igb_poll(struct napi_struct *napi, int budget)
 		if (cleaned >= budget)
 			clean_complete = false;
 	}
+
+	if (q_vector->adapter->is_ecat)
+		spin_unlock_irqrestore(&q_vector->adapter->ecat_clean_lock, flags);
 
 	/* If all work not completed, return budget and keep polling */
 	if (!clean_complete)
@@ -9436,14 +9444,17 @@ static int igb_ioctl(struct net_device *netdev, struct ifreq *ifr, int cmd)
 		struct igb_adapter *adapter = netdev_priv(netdev);
 		struct igb_q_vector *q_vector = adapter->q_vector[0];
 		bool clean_complete = true;
+		unsigned long flags;
 
 		if (!adapter->is_ecat) {
 			return -EOPNOTSUPP;
 		}
 
+		spin_lock_irqsave(&adapter->ecat_clean_lock, flags);
 		if (q_vector->tx.ring) {
 			clean_complete = igb_clean_tx_irq(q_vector, 1);
 		}
+		spin_unlock_irqrestore(&adapter->ecat_clean_lock, flags);
 
 		if (!clean_complete)
 			return 1;
@@ -9455,17 +9466,20 @@ static int igb_ioctl(struct net_device *netdev, struct ifreq *ifr, int cmd)
 		struct igb_q_vector *q_vector = adapter->q_vector[0];
 		int budget = 64;
 		bool clean_complete = true;
+		unsigned long flags;
 
 		if (!adapter->is_ecat) {
 			return -EOPNOTSUPP;
 		}
 
+		spin_lock_irqsave(&adapter->ecat_clean_lock, flags);
 		if (q_vector->rx.ring) {
 			int cleaned = igb_clean_rx_irq(q_vector, budget);
 
 			if (cleaned >= budget)
 				clean_complete = false;
 		}
+		spin_unlock_irqrestore(&adapter->ecat_clean_lock, flags);
 		if (!clean_complete)
 			return 1;
 
