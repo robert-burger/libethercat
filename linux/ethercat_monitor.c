@@ -30,6 +30,7 @@
 #include <linux/version.h>
 #include <linux/cred.h>
 #include <linux/init_task.h>
+#include <linux/rcupdate.h>
 
 #include "ethercat_monitor.h"
 #include "ethercat_device.h"
@@ -183,11 +184,17 @@ int ethercat_monitor_create(struct monitor_dev *monitor_dev, u16 minor) {
  * @param[in]   monitor_dev    Pointer to EtherCAT monitor device to destruct.
  */
 void ethercat_monitor_destroy(struct monitor_dev *monitor_dev) {
-    if (monitor_dev->net_dev != NULL) {
-        unregister_netdev(monitor_dev->net_dev);
-        free_netdev(monitor_dev->net_dev);
+    struct net_device *net_dev = monitor_dev->net_dev;
+    if (net_dev != NULL) {
+        unregister_netdev(net_dev);
 
-        monitor_dev->net_dev = NULL;
+        /* Publish NULL and wait for in-flight ethercat_monitor_frame()
+         * RCU readers before freeing, so no one dereferences the
+         * net_dev after free_netdev(). */
+        rcu_assign_pointer(monitor_dev->net_dev, NULL);
+        synchronize_rcu();
+
+        free_netdev(net_dev);
     }
 }
 
@@ -201,28 +208,43 @@ void ethercat_monitor_destroy(struct monitor_dev *monitor_dev) {
 void ethercat_monitor_frame(struct monitor_dev *monitor_dev, const uint8_t *data, size_t datalen) {
     struct sk_buff *skb = NULL;
     unsigned char *tmp = NULL;
+    struct net_device *net_dev;
 
-    if (monitor_dev->enabled) {
-        skb = __netdev_alloc_skb(monitor_dev->net_dev, ETH_FRAME_LEN, GFP_ATOMIC | __GFP_NOWARN | __GFP_NORETRY);
+    if (!monitor_dev->enabled)
+        return;
 
-        if (skb == NULL) {
-            monitor_dev->net_dev_stats.rx_dropped++;
-        } else {
-            tmp = skb_put(skb, datalen);
-            memcpy(tmp, data, datalen);
+    /* Read the net_dev under RCU so we never dereference it after
+     * ethercat_monitor_destroy() has freed it. */
+    rcu_read_lock();
+    net_dev = rcu_dereference(monitor_dev->net_dev);
+    if (net_dev == NULL) {
+        rcu_read_unlock();
+        return;
+    }
 
-            monitor_dev->net_dev_stats.rx_bytes += datalen;
-            monitor_dev->net_dev_stats.rx_packets++;
+    skb = __netdev_alloc_skb(net_dev, ETH_FRAME_LEN, GFP_ATOMIC | __GFP_NOWARN | __GFP_NORETRY);
+    if (skb == NULL) {
+        monitor_dev->net_dev_stats.rx_dropped++;
+        rcu_read_unlock();
+        return;
+    }
 
-            skb->dev = monitor_dev->net_dev;
-            skb->pkt_type = PACKET_LOOPBACK;
-            skb->protocol = eth_type_trans(skb, monitor_dev->net_dev);
-            skb->ip_summed = CHECKSUM_UNNECESSARY;
+    tmp = skb_put(skb, datalen);
+    memcpy(tmp, data, datalen);
 
-            if (netif_receive_skb(skb) != NET_RX_SUCCESS) {
-                monitor_dev->net_dev_stats.rx_dropped++;
-            }
-        }
+    monitor_dev->net_dev_stats.rx_bytes += datalen;
+    monitor_dev->net_dev_stats.rx_packets++;
+
+    skb->dev = net_dev;
+    skb->pkt_type = PACKET_LOOPBACK;
+    skb->protocol = eth_type_trans(skb, net_dev);
+    skb->ip_summed = CHECKSUM_UNNECESSARY;
+    rcu_read_unlock();
+
+    /* netif_receive_skb may sleep (process context); the net_dev is kept
+     * alive by unregister_netdev's synchronize_net until it is freed. */
+    if (netif_receive_skb(skb) != NET_RX_SUCCESS) {
+        monitor_dev->net_dev_stats.rx_dropped++;
     }
 }
 
