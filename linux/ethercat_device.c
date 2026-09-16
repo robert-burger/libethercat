@@ -679,6 +679,8 @@ static ssize_t ethercat_device_write(struct file *filp, const char *buff, size_t
         ret = -EFAULT;
     } else if (len > ETH_FRAME_LEN) {
         ret = -EINVAL;
+    } else if (netif_tx_queue_stopped(ecat_dev->net_dev)) {
+        ret = -EBUSY;
     } else {
         spin_lock_irqsave(&ecat_dev->queue_lock, flags);
         skb = skb_dequeue(&ecat_dev->skb_queue_free);
@@ -697,8 +699,8 @@ static ssize_t ethercat_device_write(struct file *filp, const char *buff, size_t
 
                 skb->dev = ecat_dev->net_dev;
                 local_ret = skb->dev->netdev_ops->ndo_start_xmit(skb, skb->dev);
-                ethercat_monitor_frame(&ecat_dev->monitor_dev, skb->data, len);
                 if (local_ret == NETDEV_TX_OK) {
+                    ethercat_monitor_frame(&ecat_dev->monitor_dev, skb->data, len);
                     skb = NULL; // will be returned in 'ethercat_device_sent_finished'
                     ret = len;
                 } else {
