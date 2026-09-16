@@ -4280,7 +4280,7 @@ static netdev_tx_t rtl8169_start_xmit(struct sk_buff *skb,
 	smp_wmb();
 
 	if (tp->is_ecat) {
-		WRITE_ONCE(tp->cur_tx, ((entry + 1) % NUM_TX_DESC));
+		WRITE_ONCE(tp->cur_tx, tp->cur_tx + frags + 1);
 		smp_mb__after_atomic();
 
 		stop_queue = false;
@@ -4399,14 +4399,15 @@ static void rtl_tx(struct net_device *dev, struct rtl8169_private *tp,
 	if (tp->is_ecat) {
 		u32 status;
 
-		while (tp->cur_tx != tp->dirty_tx) {
-			unsigned int entry = tp->dirty_tx % NUM_TX_DESC;
+		dirty_tx = tp->dirty_tx;
+		while (READ_ONCE(tp->cur_tx) != dirty_tx) {
+			unsigned int entry = dirty_tx % NUM_TX_DESC;
 
 			status = le32_to_cpu(tp->TxDescArray[entry].opts1);
 			if (status & DescOwn)
 				break;
 
-			smp_store_mb(tp->dirty_tx, (entry + 1) % NUM_TX_DESC);
+			smp_store_mb(tp->dirty_tx, dirty_tx + 1);
 
 			skb = tp->tx_skb[entry].skb;
 			rtl8169_unmap_tx_skb(tp, entry);
@@ -4415,9 +4416,10 @@ static void rtl_tx(struct net_device *dev, struct rtl8169_private *tp,
 				ethercat_device_sent_finished(tp->ecat_dev, skb);
 				tp->tx_skb[entry].skb = NULL;
 			}
+			dirty_tx++;
 		}
 
-		if (tp->cur_tx != tp->dirty_tx) {
+		if (READ_ONCE(tp->cur_tx) != dirty_tx) {
 			rtl8169_doorbell(tp);
 		}
 
@@ -4497,9 +4499,6 @@ static int rtl_rx(struct net_device *dev, struct rtl8169_private *tp, int budget
 		dma_addr_t addr;
 		u32 status;
 		
-		if (tp->is_ecat)
-			tp->cur_rx = tp->cur_rx % NUM_RX_DESC;
-
 		status = le32_to_cpu(READ_ONCE(desc->opts1));
 		if (status & DescOwn)
 			break;
