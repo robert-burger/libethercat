@@ -5586,7 +5586,8 @@ static int rtl_init_one(struct pci_dev *pdev, const struct pci_device_id *ent)
 	if (ethercat_mac_addr_count > 0) {
 		for (cnt = 0; cnt < ethercat_mac_addr_count; ++cnt) {
 			char ethercat_dev_addr[6];
-			parse_macaddr(ethercat_mac_addr[cnt], ethercat_dev_addr);
+			if (parse_macaddr(ethercat_mac_addr[cnt], ethercat_dev_addr) != 0)
+				continue;
 
 			if (ether_addr_equal(dev->dev_addr, ethercat_dev_addr)) {
 				tp->is_ecat = true;
@@ -5676,20 +5677,24 @@ static int rtl_init_one(struct pci_dev *pdev, const struct pci_device_id *ent)
 		struct ethtool_coalesce ec;
 
 		dev_info(&pdev->dev, "attaching as EtherCAT interface\n");
-		tp->is_ecat = true;
 		tp->ecat_dev = ethercat_device_create(dev);
+		if (!tp->ecat_dev) {
+			dev_err(&pdev->dev, "EtherCAT device creation failed, using normal interface\n");
+			tp->is_ecat = false;
+			netif_napi_add(dev, &tp->napi, rtl8169_poll);
+		} else {
+			ec.tx_max_coalesced_frames = 1;
+			ec.rx_max_coalesced_frames = 1;
+			ec.tx_coalesce_usecs = 0;
+			ec.rx_coalesce_usecs = 0;
+			rtl_set_coalesce(dev, &ec, NULL, NULL);
 
-		ec.tx_max_coalesced_frames = 1;
-		ec.rx_max_coalesced_frames = 1;
-		ec.tx_coalesce_usecs = 0;
-		ec.rx_coalesce_usecs = 0;
-		rtl_set_coalesce(dev, &ec, NULL, NULL);
-	
-		RTL_W32(tp, RxConfig, RTL_R32(tp, RxConfig) |
-				AcceptBroadcast | AcceptMulticast | AcceptMyPhys | AcceptRunt);
-	
-		timer_setup(&tp->watchdog_timer, r8169_watchdog, 0);
-		INIT_WORK(&tp->watchdog_task, r8169_watchdog_task);
+			RTL_W32(tp, RxConfig, RTL_R32(tp, RxConfig) |
+					AcceptBroadcast | AcceptMulticast | AcceptMyPhys | AcceptRunt);
+
+			timer_setup(&tp->watchdog_timer, r8169_watchdog, 0);
+			INIT_WORK(&tp->watchdog_task, r8169_watchdog_task);
+		}
 	}
 
 	if (!tp->ecat_dev) {

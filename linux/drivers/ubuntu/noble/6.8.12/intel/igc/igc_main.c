@@ -7222,7 +7222,8 @@ static int igc_probe(struct pci_dev *pdev,
 	if (ethercat_mac_addr_count > 0) {
 		for (cnt = 0; cnt < ethercat_mac_addr_count; ++cnt) {
 			char ethercat_dev_addr[6];
-			parse_macaddr(ethercat_mac_addr[cnt], ethercat_dev_addr);
+			if (parse_macaddr(ethercat_mac_addr[cnt], ethercat_dev_addr) != 0)
+				continue;
 
 			if (ether_addr_equal(netdev->dev_addr, ethercat_dev_addr)) {
 				int i = 0;
@@ -7231,6 +7232,11 @@ static int igc_probe(struct pci_dev *pdev,
 				adapter->is_ecat = true;
 				adapter->ethercat_polling = false;
 				adapter->ecat_dev = ethercat_device_create(netdev);
+				if (!adapter->ecat_dev) {
+					dev_err(&pdev->dev, "EtherCAT device creation failed, using normal interface\n");
+					adapter->is_ecat = false;
+					break;
+				}
 
 				netdev->reg_state = NETREG_REGISTERED;
 				/* set low ITR values */

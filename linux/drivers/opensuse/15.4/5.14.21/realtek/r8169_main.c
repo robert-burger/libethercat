@@ -5754,7 +5754,8 @@ static int rtl_init_one(struct pci_dev *pdev, const struct pci_device_id *ent)
 	if (ethercat_mac_addr_count > 0) {
 		for (cnt = 0; cnt < ethercat_mac_addr_count; ++cnt) {
 			char ethercat_dev_addr[6];
-			parse_macaddr(ethercat_mac_addr[cnt], ethercat_dev_addr);
+			if (parse_macaddr(ethercat_mac_addr[cnt], ethercat_dev_addr) != 0)
+				continue;
 
 			if (ether_addr_equal(dev->dev_addr, ethercat_dev_addr)) {
 				struct ethtool_coalesce ec;
@@ -5762,6 +5763,11 @@ static int rtl_init_one(struct pci_dev *pdev, const struct pci_device_id *ent)
 				dev_info(&pdev->dev, "attaching as EtherCAT interface\n");
 				tp->is_ecat = true;
 				tp->ecat_dev = ethercat_device_create(dev);
+				if (!tp->ecat_dev) {
+					dev_err(&pdev->dev, "EtherCAT device creation failed, using normal interface\n");
+					tp->is_ecat = false;
+					break;
+				}
 
 				ec.tx_max_coalesced_frames = 1;
 				ec.rx_max_coalesced_frames = 1;
