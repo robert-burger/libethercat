@@ -282,7 +282,6 @@ err_free_skbs:
     while (!skb_queue_empty(&ecat_dev->skb_queue_free)) {
         dev_kfree_skb(skb_dequeue(&ecat_dev->skb_queue_free));
     }
-err_device_destroy:
     device_destroy(ecat_chr_class, MKDEV(ecat_chr_major, ecat_dev->minor));
 err_cdev_del:
     cdev_del(&ecat_dev->cdev);
@@ -679,7 +678,7 @@ static ssize_t ethercat_device_write(struct file *filp, const char *buff, size_t
         ret = -EFAULT;
     } else if (len > ETH_FRAME_LEN) {
         ret = -EINVAL;
-    } else if (netif_tx_queue_stopped(ecat_dev->net_dev)) {
+    } else if (netif_tx_queue_stopped(netdev_get_tx_queue(ecat_dev->net_dev, 0))) {
         ret = -EBUSY;
     } else {
         spin_lock_irqsave(&ecat_dev->queue_lock, flags);

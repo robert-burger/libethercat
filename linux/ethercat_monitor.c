@@ -29,7 +29,7 @@
 
 #include <linux/version.h>
 #include <linux/cred.h>
-#include <linux/init_task.h>
+#include <linux/capability.h>
 #include <linux/rcupdate.h>
 
 #include "ethercat_monitor.h"
@@ -259,6 +259,7 @@ void ethercat_monitor_enable(struct monitor_dev *monitor_dev, unsigned int enabl
     struct ifreq ifr;
     struct net *net;
     const struct cred *old_cred;
+    struct cred *new_cred;
 
     if (monitor_dev->net_dev == NULL) {
         pr_err("EtherCAT-Monitor-Device: not created, cannot (de)activate.\n");
@@ -276,10 +277,20 @@ void ethercat_monitor_enable(struct monitor_dev *monitor_dev, unsigned int enabl
      * override for the duration of the ioctl instead of mutating the
      * caller's (possibly unprivileged, thread-shared) credential struct,
      * which the old cap_raise/cap_lower left elevated if anything went
-     * wrong between the two. */
-    old_cred = override_creds(&init_cred);
+     * wrong between the two. init_cred is not exported to modules, so
+     * build a minimal cred with just CAP_NET_ADMIN raised. */
+    new_cred = prepare_creds();
+    if (!new_cred) {
+        pr_err("EtherCAT-Monitor-Device %s: failed to allocate creds.\n", monitor_dev->net_dev->name);
+        return;
+    }
+    cap_raise(new_cred->cap_effective, CAP_NET_ADMIN);
+    cap_raise(new_cred->cap_permitted, CAP_NET_ADMIN);
+
+    old_cred = override_creds(new_cred);
     err = fcn_devinet_ioctl(net, SIOCSIFFLAGS, &ifr);
     revert_creds(old_cred);
+    put_cred(new_cred);
 
     if (err) {
         pr_err("EtherCAT-Monitor-Device %s: error (de)activating interface -> %d.\n", monitor_dev->net_dev->name, err);
