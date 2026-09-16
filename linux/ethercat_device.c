@@ -67,7 +67,7 @@ static ssize_t      ethercat_device_write  (struct file *filp, const char *buff,
 static unsigned int ethercat_device_poll   (struct file *filp, poll_table *wait);
 static long         ethercat_device_unlocked_ioctl(struct file *file, unsigned int num, unsigned long params);
 static int          ethercat_device_netdev_do_ioctl(struct ethercat_device *ecat_dev, struct ifreq *ifr, int cmd);
-static int          dummy_fcn_devinet_ioctl(struct net *net, unsigned int cmd, void __user *arg);
+static int          dummy_fcn_devinet_ioctl(struct net *net, unsigned int cmd, struct ifreq *ifr);
 
 static struct file_operations ethercat_device_fops = {
     .open           = ethercat_device_open,
@@ -109,7 +109,7 @@ typedef unsigned long (*kallsyms_lookup_name_t)(const char *name);
 kallsyms_lookup_name_t fcn_kallsyms_lookup_name;
 #endif
 
-int dummy_fcn_devinet_ioctl(struct net *net, unsigned int cmd, void __user *arg) { return -ENOTSUPP; }
+int dummy_fcn_devinet_ioctl(struct net *net, unsigned int cmd, struct ifreq *ifr) { return -ENOTSUPP; }
 fcn_devinet_ioctl_t fcn_devinet_ioctl = &dummy_fcn_devinet_ioctl;
 
 //================================================================================================
@@ -149,18 +149,24 @@ static int ethercat_device_init(void) {
     debug_pr_info("allocated major nr: %d\n", ecat_chr_major);
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
-    register_kprobe(&kp);
-    fcn_kallsyms_lookup_name = (kallsyms_lookup_name_t)kp.addr;
-    unregister_kprobe(&kp);
-
-    fcn_devinet_ioctl_t fcn_tmp = NULL;
-
-    if (fcn_kallsyms_lookup_name) { fcn_tmp = (fcn_devinet_ioctl_t)fcn_kallsyms_lookup_name("devinet_ioctl"); }
-    if (fcn_tmp) {
-        pr_info("EtherCAT-Tun-Device: Success getting func pointer for \"devinet_ioctl\".\n");
-        fcn_devinet_ioctl = fcn_tmp;
+    // kallsyms_lookup_name() is not exported since 5.8, so we probe it to get its
+    // address, then use it to resolve the non-exported devinet_ioctl() by name.
+    // If any step fails we keep the dummy (IP config / IFUP unavailable, logged).
+    if (register_kprobe(&kp) != 0) {
+        pr_warn("EtherCAT-Char-Device: kprobe on kallsyms_lookup_name failed; devinet_ioctl unavailable.\n");
     } else {
-        pr_warn("EtherCAT-Tun-Device: Failed getting func pointer for \"devinet_ioctl\". Setting IP and bringing tun inferface UP not available.\n");
+        fcn_kallsyms_lookup_name = (kallsyms_lookup_name_t)kp.addr;
+        unregister_kprobe(&kp);
+
+        fcn_devinet_ioctl_t fcn_tmp = NULL;
+
+        if (fcn_kallsyms_lookup_name) { fcn_tmp = (fcn_devinet_ioctl_t)fcn_kallsyms_lookup_name("devinet_ioctl"); }
+        if (fcn_tmp) {
+            pr_info("EtherCAT-Tun-Device: Success getting func pointer for \"devinet_ioctl\".\n");
+            fcn_devinet_ioctl = fcn_tmp;
+        } else {
+            pr_warn("EtherCAT-Tun-Device: Failed getting func pointer for \"devinet_ioctl\". Setting IP and bringing tun inferface UP not available.\n");
+        }
     }
 #endif
 

@@ -109,7 +109,9 @@ void ethercat_device_receive(struct ethercat_device *ecat_dev, const void *data,
 void ethercat_device_set_link(struct ethercat_device *ecat_dev, bool link);
 
 //! \brief Kernel func, which is not exported. Collected via kallsym.
-typedef int (*fcn_devinet_ioctl_t)(struct net *net, unsigned int cmd, void __user *arg);
+// Matches the real signature: int devinet_ioctl(struct net *, unsigned int, struct ifreq *)
+struct ifreq;
+typedef int (*fcn_devinet_ioctl_t)(struct net *net, unsigned int cmd, struct ifreq *ifr);
 extern fcn_devinet_ioctl_t fcn_devinet_ioctl;
 
 #endif 
