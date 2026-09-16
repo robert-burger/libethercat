@@ -625,18 +625,26 @@ static ssize_t ethercat_device_read(struct file *filp, char *buff, size_t len, l
         }
 
         if (skb) {
-            copy_len = len < skb->len ? len : skb->len;
-            /* release the lock before touching user memory:
-             * copy_to_user() may sleep on a page fault */
-            spin_unlock_irqrestore(&ecat_dev->queue_lock, flags);
+            if (len < skb->len) {
+                /* buffer too small for the whole frame: don't silently drop
+                 * the tail - put the skb back (preserving order) and report */
+                skb_queue_head(&ecat_dev->rx_queue, skb);
+                spin_unlock_irqrestore(&ecat_dev->queue_lock, flags);
+                copy_len = -EMSGSIZE;
+            } else {
+                copy_len = skb->len;
+                /* release the lock before touching user memory:
+                 * copy_to_user() may sleep on a page fault */
+                spin_unlock_irqrestore(&ecat_dev->queue_lock, flags);
 
-            if (copy_to_user(buff, skb->data, copy_len)) {
-                copy_len = -EFAULT;
+                if (copy_to_user(buff, skb->data, copy_len)) {
+                    copy_len = -EFAULT;
+                }
+
+                spin_lock_irqsave(&ecat_dev->queue_lock, flags);
+                skb->len = 0;
+                skb_queue_tail(&ecat_dev->skb_queue_free, skb);
             }
-
-            spin_lock_irqsave(&ecat_dev->queue_lock, flags);
-            skb->len = 0;
-            skb_queue_tail(&ecat_dev->skb_queue_free, skb);
         }
 
         spin_unlock_irqrestore(&ecat_dev->queue_lock, flags);
