@@ -645,6 +645,7 @@ struct rtl8169_private {
 	u32 ocp_base;
 	
 	bool is_ecat;
+	bool ethercat_polling;
 	struct ethercat_device *ecat_dev;
 };
 
@@ -654,9 +655,6 @@ static int ethercat_mac_addr_count;
 module_param_array(ethercat_mac_addr, charp, &ethercat_mac_addr_count,  0660);
 MODULE_PARM_DESC(ethercat_mac_addr, "List of MAC addresses to use as EtherCAT device");
 
-static unsigned int ethercat_polling;
-module_param(ethercat_polling, uint, 0);
-MODULE_PARM_DESC(ethercat_polling, "Set interface to polling mode (no interrupt) for EtherCAT case");
 
 typedef void (*rtl_generic_fct)(struct rtl8169_private *tp);
 
@@ -4285,7 +4283,7 @@ static netdev_tx_t rtl8169_start_xmit(struct sk_buff *skb,
 	u32 opts[2];
 	unsigned long flags;
 
-	if (tp->is_ecat && !ethercat_polling)
+	if (tp->is_ecat && !tp->ethercat_polling)
         	spin_lock_irqsave(&tp->lock, flags);
 
 	if (unlikely(!rtl_tx_slots_avail(tp))) {
@@ -4364,7 +4362,7 @@ static netdev_tx_t rtl8169_start_xmit(struct sk_buff *skb,
 	if (door_bell)
 		rtl8169_doorbell(tp);
 
-	if (tp->is_ecat && !ethercat_polling)
+	if (tp->is_ecat && !tp->ethercat_polling)
         	spin_unlock_irqrestore(&tp->lock, flags);
 
 	return NETDEV_TX_OK;
@@ -4375,7 +4373,7 @@ err_dma_0:
 	if (unlikely(!tp->is_ecat)) 
 		dev_kfree_skb_any(skb);
 	dev->stats.tx_dropped++;
-	if (tp->is_ecat && !ethercat_polling)
+	if (tp->is_ecat && !tp->ethercat_polling)
         	spin_unlock_irqrestore(&tp->lock, flags);
 	return tp->is_ecat ? NETDEV_TX_BUSY : NETDEV_TX_OK;
 
@@ -4383,7 +4381,7 @@ err_stop_0:
 	if (unlikely(!tp->is_ecat))
 		netif_stop_queue(dev);
 	dev->stats.tx_dropped++;
-	if (tp->is_ecat && !ethercat_polling)
+	if (tp->is_ecat && !tp->ethercat_polling)
         	spin_unlock_irqrestore(&tp->lock, flags);
 	return NETDEV_TX_BUSY;
 }
@@ -4860,7 +4858,7 @@ static int rtl8169_close(struct net_device *dev)
 		cancel_work_sync(&tp->watchdog_task);
 	} 
 
-	if (!tp->is_ecat || !ethercat_polling) {
+	if (!tp->is_ecat || !tp->ethercat_polling) {
 		free_irq(pci_irq_vector(pdev, 0), tp);
 	}
 
@@ -4920,7 +4918,7 @@ static int rtl_open(struct net_device *dev)
 
 	rtl_request_firmware(tp);
 
-	if (!tp->is_ecat || !ethercat_polling) {
+	if (!tp->is_ecat || !tp->ethercat_polling) {
 		irqflags = IRQF_SHARED;
 		retval = request_irq(pci_irq_vector(pdev, 0), rtl8169_interrupt,
 				irqflags, dev->name, tp);
@@ -5214,48 +5212,58 @@ static int rtl_do_ioctl(struct net_device *netdev, struct ifreq *ifr, int cmd)
 			return 0;
 		}
 		case ETHERCAT_DEVICE_NET_DEVICE_SET_POLLING: {
-			int do_reopen = ethercat_polling != 1;
-			struct rtl8169_private *tp = netdev_priv(netdev);
-			if (!tp->is_ecat) {
-				return -EOPNOTSUPP;
-			}
-
-			if (do_reopen) {
-				rtl8169_close(netdev);
-			}
-
-			ethercat_polling = 1;
-
-			if (do_reopen) {
-				rtl_open(netdev);
-			}
+		struct rtl8169_private *tp = netdev_priv(netdev);
+		int err;
+		if (!tp->is_ecat) {
+			return -EOPNOTSUPP;
+		}
+		if (tp->ethercat_polling) {
 			return 1;
 		}
-		case ETHERCAT_DEVICE_NET_DEVICE_RESET_POLLING: {
-			int do_reopen = ethercat_polling != 0;
-			struct rtl8169_private *tp = netdev_priv(netdev);
-			if (!tp->is_ecat) {
-				return -EOPNOTSUPP;
-			}
-
-			if (do_reopen) {
-				rtl8169_close(netdev);
-			}
-
-			ethercat_polling = 0;
-
-			if (do_reopen) {
-				rtl_open(netdev);
-			}
+		rtnl_lock();
+		err = rtl8169_close(netdev);
+		if (err) {
+			rtnl_unlock();
+			return err;
+		}
+		tp->ethercat_polling = true;
+		err = rtl_open(netdev);
+		rtnl_unlock();
+		if (err) {
+			return err;
+		}
+		return 1;
+	}
+	case ETHERCAT_DEVICE_NET_DEVICE_RESET_POLLING: {
+		struct rtl8169_private *tp = netdev_priv(netdev);
+		int err;
+		if (!tp->is_ecat) {
+			return -EOPNOTSUPP;
+		}
+		if (!tp->ethercat_polling) {
 			return 1;
 		}
-		case ETHERCAT_DEVICE_NET_DEVICE_GET_POLLING: {
+		rtnl_lock();
+		err = rtl8169_close(netdev);
+		if (err) {
+			rtnl_unlock();
+			return err;
+		}
+		tp->ethercat_polling = false;
+		err = rtl_open(netdev);
+		rtnl_unlock();
+		if (err) {
+			return err;
+		}
+		return 1;
+	}
+	case ETHERCAT_DEVICE_NET_DEVICE_GET_POLLING: {
 			struct rtl8169_private *tp = netdev_priv(netdev);
 			if (!tp->is_ecat) {
 				return -EOPNOTSUPP;
 			}
 
-			if (ethercat_polling == 0) {
+			if (tp->ethercat_polling == 0) {
 				return 0;
 			} 
 
@@ -5786,6 +5794,7 @@ static int rtl_init_one(struct pci_dev *pdev, const struct pci_device_id *ent)
 
 				dev_info(&pdev->dev, "attaching as EtherCAT interface\n");
 				tp->is_ecat = true;
+				tp->ethercat_polling = false;
 				tp->ecat_dev = ethercat_device_create(dev);
 				if (!tp->ecat_dev) {
 					dev_err(&pdev->dev, "EtherCAT device creation failed, using normal interface\n");

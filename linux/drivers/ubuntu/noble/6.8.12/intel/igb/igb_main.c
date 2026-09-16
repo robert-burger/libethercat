@@ -9488,37 +9488,47 @@ static int igb_ioctl(struct net_device *netdev, struct ifreq *ifr, int cmd)
 	}
 	case ETHERCAT_DEVICE_NET_DEVICE_SET_POLLING: {
 		struct igb_adapter *adapter = netdev_priv(netdev);
-		int do_reopen = adapter->ethercat_polling == false;
+		int err;
 		if (!adapter->is_ecat) {
 			return -EOPNOTSUPP;
 		}
-
-		if (do_reopen) {
-			igb_close(netdev);
+		if (adapter->ethercat_polling) {
+			return 1;
 		}
-
+		rtnl_lock();
+		err = igb_close(netdev);
+		if (err) {
+			rtnl_unlock();
+			return err;
+		}
 		adapter->ethercat_polling = true;
-
-		if (do_reopen) {
-			igb_open(netdev);
+		err = igb_open(netdev);
+		rtnl_unlock();
+		if (err) {
+			return err;
 		}
 		return 1;
 	}
 	case ETHERCAT_DEVICE_NET_DEVICE_RESET_POLLING: {
 		struct igb_adapter *adapter = netdev_priv(netdev);
-		int do_reopen = adapter->ethercat_polling == true;
+		int err;
 		if (!adapter->is_ecat) {
 			return -EOPNOTSUPP;
 		}
-
-		if (do_reopen) {
-			igb_close(netdev);
+		if (!adapter->ethercat_polling) {
+			return 1;
 		}
-
+		rtnl_lock();
+		err = igb_close(netdev);
+		if (err) {
+			rtnl_unlock();
+			return err;
+		}
 		adapter->ethercat_polling = false;
-
-		if (do_reopen) {
-			igb_open(netdev);
+		err = igb_open(netdev);
+		rtnl_unlock();
+		if (err) {
+			return err;
 		}
 		return 1;
 	}

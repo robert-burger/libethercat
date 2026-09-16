@@ -212,9 +212,6 @@ static int ethercat_mac_addr_count;
 module_param_array(ethercat_mac_addr, charp, &ethercat_mac_addr_count,  0660);
 MODULE_PARM_DESC(ethercat_mac_addr, "List of MAC addresses to use as EtherCAT device");
 
-static unsigned int ethercat_polling;
-module_param(ethercat_polling, uint, 0);
-MODULE_PARM_DESC(ethercat_polling, "Set interface to polling mode (no interrupt) for EtherCAT case");
 
 static pci_ers_result_t igb_io_error_detected(struct pci_dev *,
 		     pci_channel_state_t);
@@ -1433,7 +1430,7 @@ static int igb_request_irq(struct igb_adapter *adapter)
 	}
 
 	if (adapter->flags & IGB_FLAG_HAS_MSIX) {
-		if ((adapter->is_ecat) && (ethercat_polling != 0)) {
+		if ((adapter->is_ecat) && (adapter->ethercat_polling != 0)) {
 			goto request_done;
 		}
 
@@ -1456,7 +1453,7 @@ static int igb_request_irq(struct igb_adapter *adapter)
 
 	igb_assign_vector(adapter->q_vector[0], 0);
 
-	if ((adapter->is_ecat) && (ethercat_polling != 0)) {
+	if ((adapter->is_ecat) && (adapter->ethercat_polling != 0)) {
 		goto request_done;
 	}
 
@@ -1488,7 +1485,7 @@ request_done:
 
 static void igb_free_irq(struct igb_adapter *adapter)
 {
-	if ((adapter->is_ecat) && (ethercat_polling != 0)) {
+	if ((adapter->is_ecat) && (adapter->ethercat_polling != 0)) {
 		return;
 	}
 
@@ -3590,6 +3587,7 @@ static int igb_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 
 				dev_info(&pdev->dev, "attaching as EtherCAT interface\n");
 				adapter->is_ecat = true;
+				adapter->ethercat_polling = false;
 				adapter->ecat_dev = ethercat_device_create(netdev);
 				if (!adapter->ecat_dev) {
 					dev_err(&pdev->dev, "EtherCAT device creation failed, using normal interface\n");
@@ -5785,7 +5783,7 @@ no_wait:
 		set_bit(IGB_RING_FLAG_TX_DETECT_HANG, &tx_ring->flags);
 	}
 
-	if (!adapter->is_ecat || !ethercat_polling) {
+	if (!adapter->is_ecat || !adapter->ethercat_polling) {
 		/* Cause software interrupt to ensure Rx ring is cleaned */
 		if (adapter->flags & IGB_FLAG_HAS_MSIX) {
 			u32 eics = 0;
@@ -9287,38 +9285,48 @@ static int igb_ioctl(struct net_device *netdev, struct ifreq *ifr, int cmd)
 		return 0;
 	}
 	case ETHERCAT_DEVICE_NET_DEVICE_SET_POLLING: {
-		int do_reopen = ethercat_polling != 1;
 		struct igb_adapter *adapter = netdev_priv(netdev);
+		int err;
 		if (!adapter->is_ecat) {
 			return -EOPNOTSUPP;
 		}
-
-		if (do_reopen) {
-			igb_close(netdev);
+		if (adapter->ethercat_polling) {
+			return 1;
 		}
-
-		ethercat_polling = 1;
-
-		if (do_reopen) {
-			igb_open(netdev);
+		rtnl_lock();
+		err = igb_close(netdev);
+		if (err) {
+			rtnl_unlock();
+			return err;
+		}
+		adapter->ethercat_polling = true;
+		err = igb_open(netdev);
+		rtnl_unlock();
+		if (err) {
+			return err;
 		}
 		return 1;
 	}
 	case ETHERCAT_DEVICE_NET_DEVICE_RESET_POLLING: {
-		int do_reopen = ethercat_polling != 0;
 		struct igb_adapter *adapter = netdev_priv(netdev);
+		int err;
 		if (!adapter->is_ecat) {
 			return -EOPNOTSUPP;
 		}
-
-		if (do_reopen) {
-			igb_close(netdev);
+		if (!adapter->ethercat_polling) {
+			return 1;
 		}
-
-		ethercat_polling = 0;
-
-		if (do_reopen) {
-			igb_open(netdev);
+		rtnl_lock();
+		err = igb_close(netdev);
+		if (err) {
+			rtnl_unlock();
+			return err;
+		}
+		adapter->ethercat_polling = false;
+		err = igb_open(netdev);
+		rtnl_unlock();
+		if (err) {
+			return err;
 		}
 		return 1;
 	}
@@ -9328,7 +9336,7 @@ static int igb_ioctl(struct net_device *netdev, struct ifreq *ifr, int cmd)
 			return -EOPNOTSUPP;
 		}
 
-		if (ethercat_polling == 0) {
+		if (adapter->ethercat_polling == 0) {
 			return 0;
 		} 
 

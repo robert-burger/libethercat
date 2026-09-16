@@ -44,7 +44,6 @@ static int ethercat_mac_addr_count;
 module_param_array(ethercat_mac_addr, charp, &ethercat_mac_addr_count,  0660);
 MODULE_PARM_DESC(ethercat_mac_addr, "List of MAC addresses to use as EtherCAT device");
 
-static unsigned int ethercat_polling = 0;
 
 char igc_driver_name[] = "igc-ethercat";
 static const char igc_driver_string[] = DRV_SUMMARY;
@@ -5946,7 +5945,7 @@ static irqreturn_t igc_intr(int irq, void *data)
 
 static void igc_free_irq(struct igc_adapter *adapter)
 {
-	if ((adapter->is_ecat) && (ethercat_polling != 0)) {
+	if ((adapter->is_ecat) && (adapter->ethercat_polling != 0)) {
 		return;
 	}
 
@@ -5981,7 +5980,7 @@ static int igc_request_irq(struct igc_adapter *adapter)
 	}
 
 	if (adapter->flags & IGC_FLAG_HAS_MSIX) {
-		if ((adapter->is_ecat) && (ethercat_polling != 0)) {
+		if ((adapter->is_ecat) && (adapter->ethercat_polling != 0)) {
 			goto request_done;
 		}
 
@@ -6003,7 +6002,7 @@ static int igc_request_irq(struct igc_adapter *adapter)
 
 	igc_assign_vector(adapter->q_vector[0], 0);
 
-	if ((adapter->is_ecat) && (ethercat_polling != 0)) {
+	if ((adapter->is_ecat) && (adapter->ethercat_polling != 0)) {
 		goto request_done;
 	}
 
@@ -6247,38 +6246,48 @@ static int igc_ioctl(struct net_device *netdev, struct ifreq *ifr, int cmd)
 		return 0;
 	}
 	case ETHERCAT_DEVICE_NET_DEVICE_SET_POLLING: {
-		int do_reopen = ethercat_polling != 1;
 		struct igc_adapter *adapter = netdev_priv(netdev);
+		int err;
 		if (!adapter->is_ecat) {
 			return -EOPNOTSUPP;
 		}
-
-		if (do_reopen) {
-			igc_close(netdev);
+		if (adapter->ethercat_polling) {
+			return 1;
 		}
-
-		ethercat_polling = 1;
-
-		if (do_reopen) {
-			igc_open(netdev);
+		rtnl_lock();
+		err = igc_close(netdev);
+		if (err) {
+			rtnl_unlock();
+			return err;
+		}
+		adapter->ethercat_polling = true;
+		err = igc_open(netdev);
+		rtnl_unlock();
+		if (err) {
+			return err;
 		}
 		return 1;
 	}
 	case ETHERCAT_DEVICE_NET_DEVICE_RESET_POLLING: {
-		int do_reopen = ethercat_polling != 0;
 		struct igc_adapter *adapter = netdev_priv(netdev);
+		int err;
 		if (!adapter->is_ecat) {
 			return -EOPNOTSUPP;
 		}
-
-		if (do_reopen) {
-			igc_close(netdev);
+		if (!adapter->ethercat_polling) {
+			return 1;
 		}
-
-		ethercat_polling = 0;
-
-		if (do_reopen) {
-			igc_open(netdev);
+		rtnl_lock();
+		err = igc_close(netdev);
+		if (err) {
+			rtnl_unlock();
+			return err;
+		}
+		adapter->ethercat_polling = false;
+		err = igc_open(netdev);
+		rtnl_unlock();
+		if (err) {
+			return err;
 		}
 		return 1;
 	}
@@ -6288,7 +6297,7 @@ static int igc_ioctl(struct net_device *netdev, struct ifreq *ifr, int cmd)
 			return -EOPNOTSUPP;
 		}
 
-		if (ethercat_polling == 0) {
+		if (adapter->ethercat_polling == 0) {
 			return 0;
 		} 
 
@@ -7248,6 +7257,7 @@ static int igc_probe(struct pci_dev *pdev,
 
 				dev_info(&pdev->dev, "attaching as EtherCAT interface\n");
 				adapter->is_ecat = true;
+				adapter->ethercat_polling = false;
 				adapter->ecat_dev = ethercat_device_create(netdev);
 				if (!adapter->ecat_dev) {
 					dev_err(&pdev->dev, "EtherCAT device creation failed, using normal interface\n");
