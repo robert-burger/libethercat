@@ -4482,8 +4482,6 @@ static void rtl_tx(struct net_device *dev, struct rtl8169_private *tp,
 			rtl8169_unmap_tx_skb(tp, entry);
 
 			if (skb) {
-				pkts_compl++;
-				bytes_compl += skb->len;
 				ethercat_device_sent_finished(tp->ecat_dev, skb);
 				tp->tx_skb[entry].skb = NULL;
 			}
