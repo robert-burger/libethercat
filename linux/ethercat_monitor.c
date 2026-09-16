@@ -238,6 +238,11 @@ void ethercat_monitor_enable(struct monitor_dev *monitor_dev, unsigned int enabl
     struct net *net;
     const struct cred *old_cred;
 
+    if (monitor_dev->net_dev == NULL) {
+        pr_err("EtherCAT-Monitor-Device: not created, cannot (de)activate.\n");
+        return;
+    }
+
     net = dev_net(monitor_dev->net_dev);
     memset(&ifr, 0, sizeof(ifr));
     strncpy(ifr.ifr_name, monitor_dev->net_dev->name, IFNAMSIZ - 1);
