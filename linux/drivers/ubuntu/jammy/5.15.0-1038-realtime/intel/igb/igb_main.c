@@ -4998,6 +4998,8 @@ static void igb_clean_tx_ring(struct igb_ring *tx_ring)
 				dev_kfree_skb_any(tx_buffer->skb);
 			else
 				xdp_return_frame(tx_buffer->xdpf);
+		} else if (tx_buffer->type == IGB_TYPE_SKB) {
+			ethercat_device_sent_finished(adapter->ecat_dev, tx_buffer->skb);
 		}
 
 		/* unmap skb header data */
@@ -6627,6 +6629,10 @@ out_drop:
 	dev_kfree_skb_any(first->skb);
 	first->skb = NULL;
 cleanup_tx_tstamp:
+	if (adapter->is_ecat) {
+		first->skb = NULL;
+		return NETDEV_TX_BUSY;
+	}
 	if (unlikely(!adapter->is_ecat && (tx_flags & IGB_TX_FLAGS_TSTAMP))) {
 		dev_kfree_skb_any(adapter->ptp_tx_skb);
 		adapter->ptp_tx_skb = NULL;

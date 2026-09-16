@@ -3957,8 +3957,12 @@ static void rtl8169_tx_clear_range(struct rtl8169_private *tp, u32 start,
 			struct sk_buff *skb = tx_skb->skb;
 
 			rtl8169_unmap_tx_skb(tp, entry);
-			if (unlikely(!tp->is_ecat) && skb)
-				dev_consume_skb_any(skb);
+			if (skb) {
+				if (tp->is_ecat)
+					ethercat_device_sent_finished(tp->ecat_dev, skb);
+				else
+					dev_consume_skb_any(skb);
+			}
 		}
 	}
 }
@@ -4376,7 +4380,7 @@ err_dma_0:
 	dev->stats.tx_dropped++;
 	if (tp->is_ecat && !ethercat_polling)
         	spin_unlock_irqrestore(&tp->lock, flags);
-	return NETDEV_TX_OK;
+	return tp->is_ecat ? NETDEV_TX_BUSY : NETDEV_TX_OK;
 
 err_stop_0:
 	if (unlikely(!tp->is_ecat))
