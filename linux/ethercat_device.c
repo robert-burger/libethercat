@@ -575,15 +575,18 @@ static ssize_t ethercat_device_read(struct file *filp, char *buff, size_t len, l
 
         if (skb) {
             copy_len = len < skb->len ? len : skb->len;
-            if (__copy_to_user(buff, skb->data, copy_len)) {
+            /* release the lock before touching user memory:
+             * copy_to_user() may sleep on a page fault */
+            spin_unlock_irqrestore(&ecat_dev->queue_lock, flags);
+
+            if (copy_to_user(buff, skb->data, copy_len)) {
                 copy_len = -EFAULT;
             }
 
-            flags = 0u;
+            spin_lock_irqsave(&ecat_dev->queue_lock, flags);
             skb->len = 0;
             skb_queue_tail(&ecat_dev->skb_queue_free, skb);
         }
-        
 
         spin_unlock_irqrestore(&ecat_dev->queue_lock, flags);
     }
@@ -624,7 +627,7 @@ static ssize_t ethercat_device_write(struct file *filp, const char *buff, size_t
             ret = -ENOMEM;
         } else {
             skb->len = len;
-            unsigned long bytes_not_copied = __copy_from_user(skb->data, buff, len);
+            unsigned long bytes_not_copied = copy_from_user(skb->data, buff, len);
             if (bytes_not_copied != 0) {
                 ret = -EFAULT;
             } else {
