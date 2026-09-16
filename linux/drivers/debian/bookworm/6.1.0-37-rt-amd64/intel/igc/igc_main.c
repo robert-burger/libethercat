@@ -1634,6 +1634,10 @@ done:
 	first->bytecount = skb->len;
 	first->gso_segs = 1;
 
+	/* record initial flags and protocol */
+	first->tx_flags = tx_flags;
+	first->protocol = protocol;
+
 	if (unlikely(!adapter->is_ecat)) {
 		if (unlikely(skb_shinfo(skb)->tx_flags & SKBTX_HW_TSTAMP)) {
 			struct igc_adapter *adapter = netdev_priv(tx_ring->netdev);
@@ -1661,11 +1665,8 @@ done:
 		if (skb_vlan_tag_present(skb)) {
 			tx_flags |= IGC_TX_FLAGS_VLAN;
 			tx_flags |= (skb_vlan_tag_get(skb) << IGC_TX_FLAGS_VLAN_SHIFT);
+			first->tx_flags = tx_flags;
 		}
-
-		/* record initial flags and protocol */
-		first->tx_flags = tx_flags;
-		first->protocol = protocol;
 
 		tso = igc_tso(tx_ring, first, launch_time, first_flag, &hdr_len);
 		if (tso < 0)

@@ -1680,6 +1680,10 @@ done:
 		goto out_drop;
 	}
 
+	/* record initial flags and protocol */
+	first->tx_flags = tx_flags;
+	first->protocol = protocol;
+
 	if (unlikely(!adapter->is_ecat)) {
 		if (unlikely(test_bit(IGC_RING_FLAG_TX_HWTSTAMP, &tx_ring->flags) &&
 					skb_shinfo(skb)->tx_flags & SKBTX_HW_TSTAMP)) {
@@ -1702,11 +1706,8 @@ done:
 		if (skb_vlan_tag_present(skb)) {
 			tx_flags |= IGC_TX_FLAGS_VLAN;
 			tx_flags |= (skb_vlan_tag_get(skb) << IGC_TX_FLAGS_VLAN_SHIFT);
+			first->tx_flags = tx_flags;
 		}
-
-		/* record initial flags and protocol */
-		first->tx_flags = tx_flags;
-		first->protocol = protocol;
 
 		tso = igc_tso(tx_ring, first, launch_time, first_flag, &hdr_len);
 		if (tso < 0)
