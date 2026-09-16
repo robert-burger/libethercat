@@ -14130,7 +14130,11 @@ static int tg3_ioctl(struct net_device *dev, struct ifreq *ifr, int cmd)
 
 	case SIOCGHWTSTAMP:
 		return tg3_hwtstamp_get(dev, ifr);
-	case ETHERCAT_DEVICE_NET_DEVICE_DO_POLL: {
+	case ETHERCAT_DEVICE_NET_DEVICE_DO_POLL_TX: {
+		int budget = 64;
+		return tg3_poll(&tp->napi[0].napi, budget);
+	}
+	case ETHERCAT_DEVICE_NET_DEVICE_DO_POLL_RX: {
 		int budget = 64;
 		return tg3_poll(&tp->napi[0].napi, budget);
 	}
