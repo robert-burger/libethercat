@@ -409,7 +409,7 @@ void ethercat_device_receive(struct ethercat_device *ecat_dev, const void *data,
     }
         
     if (!skb) {
-        pr_warn("EtherCAT-Char-Device %s: out of buffers!\n", ecat_dev->net_dev->name);
+        pr_warn_ratelimited("EtherCAT-Char-Device %s: out of buffers!\n", ecat_dev->net_dev->name);
     } else {
         skb->len = size;
         memcpy(skb->data, data, size);
