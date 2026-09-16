@@ -5174,7 +5174,16 @@ static int rtl_do_ioctl(struct net_device *netdev, struct ifreq *ifr, int cmd)
 {
 	switch (cmd) {
 		case ETHERCAT_DEVICE_NET_DEVICE_DO_POLL_TX: {
-			return 1;
+			struct rtl8169_private *tp = netdev_priv(netdev);
+			struct net_device *dev = tp->dev;
+
+			if (!tp->is_ecat) {
+				return -EOPNOTSUPP;
+			}
+
+			rtl_tx(dev, tp, 64);
+
+			return (tp->cur_tx != tp->dirty_tx) ? 1 : 0;
 		}
 		case ETHERCAT_DEVICE_NET_DEVICE_DO_POLL_RX: {
 			struct rtl8169_private *tp = netdev_priv(netdev);
