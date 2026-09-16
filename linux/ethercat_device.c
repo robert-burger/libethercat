@@ -403,10 +403,15 @@ EXPORT_SYMBOL(ethercat_device_sent_finished);
 static int ethercat_device_netdev_do_ioctl(struct ethercat_device *ecat_dev, struct ifreq *ifr, int cmd) {
     int retval = -ENOTTY;
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0)
-    if (ecat_dev->net_dev->netdev_ops->ndo_eth_ioctl != NULL) { 
+    /* ndo_eth_ioctl exists since 5.14; drivers may implement the EtherCAT
+     * commands in either op, so try ndo_eth_ioctl first and fall back to
+     * ndo_do_ioctl when it does not own the command */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 14, 0)
+    if (ecat_dev->net_dev->netdev_ops->ndo_eth_ioctl != NULL) {
         retval = ecat_dev->net_dev->netdev_ops->ndo_eth_ioctl(ecat_dev->net_dev, ifr, cmd);
-    } else
+        if (retval != -EOPNOTSUPP && retval != -ENOTTY)
+            return retval;
+    }
 #endif
     if (ecat_dev->net_dev->netdev_ops->ndo_do_ioctl != NULL) {
         retval = ecat_dev->net_dev->netdev_ops->ndo_do_ioctl(ecat_dev->net_dev, ifr, cmd);
