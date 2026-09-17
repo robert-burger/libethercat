@@ -5184,7 +5184,14 @@ static int rtl_do_ioctl(struct net_device *netdev, struct ifreq *ifr, int cmd)
 				return -EOPNOTSUPP;
 			}
 
-			spin_lock_irqsave(&tp->ecat_clean_lock, flags);
+			// This ioctl can be re-entered from ethercat_device_receive()
+			// while ecat_clean_lock is already held by the in-flight poll
+			// (DO_POLL_RX). A plain spin_lock would self-deadlock, so try
+			// and bail out if the rings are already being cleaned.
+			if (!spin_trylock_irqsave(&tp->ecat_clean_lock, flags)) {
+				local_irq_restore(flags);
+				return 1;
+			}
 			rtl_tx(dev, tp, 64);
 			spin_unlock_irqrestore(&tp->ecat_clean_lock, flags);
 
