@@ -368,6 +368,13 @@ int ethercat_device_destroy(struct ethercat_device *ecat_dev) {
 EXPORT_SYMBOL(ethercat_device_destroy);
 
 void ethercat_device_set_link(struct ethercat_device *ecat_dev, bool link) {
+    // ecat_dev may be NULL during the initial ndo_open that
+    // ethercat_device_create() triggers, which runs before the driver
+    // assigns adapter->ecat_dev. Treat that as a no-op; the watchdog will
+    // establish the real link state once ecat_dev is valid.
+    if (!ecat_dev)
+        return;
+
     if (ecat_dev->link_state != link) {
         if (link) {
             netif_carrier_on(ecat_dev->net_dev);
