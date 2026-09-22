@@ -5598,11 +5598,14 @@ static void igb_watchdog_task(struct work_struct *work)
 	u16 phy_data, retry_count = 20;
 
 	/* In EtherCAT polling mode no LSC interrupt is delivered, so
-	 * get_link_status would never be set on link loss and
-	 * igb_has_link() would keep reporting link up for copper.
-	 * Force a real PHY check every watchdog cycle.
+	 * get_link_status would never be set on link loss. The MAC's
+	 * STATUS_LU bit is a live link indicator (plain MMIO, no MDIO),
+	 * so only force the MDIO-based PHY check when the MAC reports
+	 * no link. In steady-state link-up this avoids periodic MDIO
+	 * traffic that can transiently fail and be misread as link loss.
 	 */
-	if (adapter->is_ecat && adapter->ethercat_polling)
+	if (adapter->is_ecat && adapter->ethercat_polling &&
+	    !(rd32(E1000_STATUS) & E1000_STATUS_LU))
 		hw->mac.get_link_status = 1;
 
 	link = igb_has_link(adapter);
