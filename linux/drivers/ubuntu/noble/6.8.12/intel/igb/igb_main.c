@@ -5674,6 +5674,14 @@ static void igb_watchdog_task(struct work_struct *work)
 	u32 connsw;
 	u16 phy_data, retry_count = 20;
 
+	/* In EtherCAT polling mode no LSC interrupt is delivered, so
+	 * get_link_status would never be set on link loss and
+	 * igb_has_link() would keep reporting link up for copper.
+	 * Force a real PHY check every watchdog cycle.
+	 */
+	if (adapter->is_ecat && adapter->ethercat_polling)
+		hw->mac.get_link_status = 1;
+
 	link = igb_has_link(adapter);
 
 	if (adapter->flags & IGB_FLAG_NEED_LINK_UPDATE) {

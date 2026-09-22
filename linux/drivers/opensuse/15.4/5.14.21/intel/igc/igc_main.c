@@ -5574,6 +5574,14 @@ static void igc_watchdog_task(struct work_struct *work)
 	u32 link;
 	int i;
 
+	/* In EtherCAT polling mode no LSC interrupt is delivered, so
+	 * get_link_status would never be set on link loss and
+	 * igc_has_link() would keep reporting link up.
+	 * Force a real PHY check every watchdog cycle.
+	 */
+	if (adapter->is_ecat && adapter->ethercat_polling)
+		hw->mac.get_link_status = 1;
+
 	link = igc_has_link(adapter);
 
 	if (likely(adapter->is_ecat)) {
