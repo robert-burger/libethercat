@@ -217,6 +217,10 @@ struct ethercat_device *ethercat_device_create(struct net_device *net_dev) {
     ecat_dev->minor = atomic_fetch_inc(&ecat_chr_minor);
     ecat_dev->rx_timeout_ns = 1000000; /* 1 ms default; user-tunable via SET_POLLING_RX_TIMEOUT */
 
+    // init before cdev_add(): the device must not be openable before the
+    // single-open lock is valid
+    mutex_init(&ecat_dev->open_lock);
+
     // remember the original name so we can restore it on failure (the
     // driver may register the netdev as a normal interface afterwards)
     snprintf(old_name, sizeof(old_name), "%s", net_dev->name);
@@ -486,9 +490,12 @@ static int ethercat_device_netdev_do_ioctl(struct ethercat_device *ecat_dev, str
 
 //! driver open function
 /*!
+ * Only one process may hold the device at a time; a second open() fails
+ * with -EBUSY until the first file is closed.
  * @param inode pointer to inode structure
  * @param file pointer to file struct
- * @param return 0
+ * @return 0 on success, -ENODEV if the device is being removed,
+ *         -EBUSY if the device is already open.
  */
 static int ethercat_device_open(struct inode *inode, struct file *filp) {
     int local_ret = 0;
@@ -505,6 +512,20 @@ static int ethercat_device_open(struct inode *inode, struct file *filp) {
         ethercat_device_put(ecat_dev);
         return -ENODEV;
     }
+
+    // only one open permitted: check-and-set under open_lock. dup()/fork()
+    // share the same struct file and do not call open() again, so they are
+    // not affected.
+    mutex_lock(&ecat_dev->open_lock);
+    if (ecat_dev->opened) {
+        mutex_unlock(&ecat_dev->open_lock);
+        ethercat_device_put(ecat_dev);
+        pr_info("EtherCAT-Char-Device %s: already open, rejecting second open\n",
+                ecat_dev->net_dev->name);
+        return -EBUSY;
+    }
+    ecat_dev->opened = true;
+    mutex_unlock(&ecat_dev->open_lock);
 
     ecat_dev->ethercat_polling = false;
 
@@ -556,6 +577,13 @@ static int ethercat_device_release(struct inode *inode, struct file *filp) {
     ecat_dev = (struct ethercat_device *)filp->private_data;
 
     debug_pr_info("libetherat char dev driver: release called\n");
+
+    // release the single-open flag before dropping the reference: the
+    // mutex must be used while the device is still alive (it is freed in
+    // the last put below), and a new open() may then proceed immediately
+    mutex_lock(&ecat_dev->open_lock);
+    ecat_dev->opened = false;
+    mutex_unlock(&ecat_dev->open_lock);
 
     // drop the reference taken in open(); frees the device if last
     ethercat_device_put(ecat_dev);

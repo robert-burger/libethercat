@@ -34,6 +34,7 @@
 #include <linux/kdev_t.h>
 #include <linux/device.h>
 #include <linux/kref.h>
+#include <linux/mutex.h>
 #include <linux/swait.h>
 #include <linux/netdevice.h>
 #include <linux/etherdevice.h>
@@ -65,6 +66,8 @@ struct ethercat_device {
     struct monitor_dev monitor_dev;         //! \brief Monitor device (network device).
     struct tun_dev tun_dev;                 //! \brief TUN device for virtual network (e.g EoE).
     bool removed;                           //! \brief Set at driver remove; file ops return -ENODEV.
+    struct mutex open_lock;                 //! \brief Serializes the single-open check in open()/release().
+    bool opened;                            //! \brief True while the device file is open; a second open() fails with -EBUSY.
     struct kref ref;                        //! \brief Lifecycle refcount (driver ref + one per open file). Must stay last.
 };
 
