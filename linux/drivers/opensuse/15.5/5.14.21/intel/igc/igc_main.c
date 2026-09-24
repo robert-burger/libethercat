@@ -35,7 +35,7 @@ static int debug = -1;
 MODULE_AUTHOR("Intel Corporation, <linux.nics@intel.com>");
 MODULE_DESCRIPTION(DRV_SUMMARY);
 MODULE_LICENSE("GPL v2");
-MODULE_SOFTDEP("pre: ethercat_chrdev");
+MODULE_SOFTDEP("pre: ethercat_chardev");
 module_param(debug, int, 0);
 MODULE_PARM_DESC(debug, "Debug level (0=none,...,16=all)");
 
@@ -45,7 +45,6 @@ static int ethercat_mac_addr_count;
 module_param_array(ethercat_mac_addr, charp, &ethercat_mac_addr_count,  0660);
 MODULE_PARM_DESC(ethercat_mac_addr, "List of MAC addresses to use as EtherCAT device");
 
-static unsigned int ethercat_polling = 0;
 
 char igc_driver_name[] = "igc-ethercat";
 static const char igc_driver_string[] = DRV_SUMMARY;
@@ -1633,6 +1632,10 @@ done:
 	first->bytecount = skb->len;
 	first->gso_segs = 1;
 
+	/* record initial flags and protocol */
+	first->tx_flags = tx_flags;
+	first->protocol = protocol;
+
 	if (unlikely(!adapter->is_ecat)) { 
 		if (unlikely(test_bit(IGC_RING_FLAG_TX_HWTSTAMP, &tx_ring->flags) &&
 					skb_shinfo(skb)->tx_flags & SKBTX_HW_TSTAMP)) {
@@ -1660,11 +1663,8 @@ done:
 		if (skb_vlan_tag_present(skb)) {
 			tx_flags |= IGC_TX_FLAGS_VLAN;
 			tx_flags |= (skb_vlan_tag_get(skb) << IGC_TX_FLAGS_VLAN_SHIFT);
+			first->tx_flags = tx_flags;
 		}
-
-		/* record initial flags and protocol */
-		first->tx_flags = tx_flags;
-		first->protocol = protocol;
 
 		tso = igc_tso(tx_ring, first, launch_time, first_flag, &hdr_len);
 		if (tso < 0)
@@ -1678,10 +1678,17 @@ done:
 	return NETDEV_TX_OK;
 
 out_drop:
-	if (unlikely(!adapter->is_ecat)) {
-		dev_kfree_skb_any(first->skb);
+	if (adapter->is_ecat) {
+		/* skb belongs to the chardev pool: leave it for the caller
+		 * (ethercat_device_write), which requeues it and reports
+		 * the error to userspace
+		 */
 		first->skb = NULL;
+		return NETDEV_TX_BUSY;
 	}
+
+	dev_kfree_skb_any(first->skb);
+	first->skb = NULL;
 
 	return NETDEV_TX_OK;
 }
@@ -4575,6 +4582,10 @@ static int igc_poll(struct napi_struct *napi, int budget)
 	struct igc_ring *rx_ring = q_vector->rx.ring;
 	bool clean_complete = true;
 	int work_done = 0;
+	unsigned long flags;
+
+	if (q_vector->adapter->is_ecat)
+		spin_lock_irqsave(&q_vector->adapter->ecat_clean_lock, flags);
 
 	if (q_vector->tx.ring)
 		clean_complete = igc_clean_tx_irq(q_vector, budget);
@@ -4588,6 +4599,9 @@ static int igc_poll(struct napi_struct *napi, int budget)
 		if (cleaned >= budget)
 			clean_complete = false;
 	}
+
+	if (q_vector->adapter->is_ecat)
+		spin_unlock_irqrestore(&q_vector->adapter->ecat_clean_lock, flags);
 
 	/* If all work not completed, return budget and keep polling */
 	if (!clean_complete)
@@ -4839,6 +4853,7 @@ static int igc_sw_init(struct igc_adapter *adapter)
 	adapter->nfc_rule_count = 0;
 
 	spin_lock_init(&adapter->stats64_lock);
+	spin_lock_init(&adapter->ecat_clean_lock);
 	/* Assume MSI-X interrupts, will be checked during IRQ allocation */
 	adapter->flags |= IGC_FLAG_HAS_MSIX;
 
@@ -5607,10 +5622,21 @@ static void igc_watchdog_task(struct work_struct *work)
 	u32 link;
 	int i;
 
+	/* In EtherCAT polling mode no LSC interrupt is delivered, so
+	 * get_link_status would never be set on link loss. The MAC's
+	 * STATUS_LU bit is a live link indicator (plain MMIO, no MDIO),
+	 * so only force the MDIO-based PHY check when the MAC reports
+	 * no link. In steady-state link-up this avoids periodic MDIO
+	 * traffic that can transiently fail and be misread as link loss.
+	 */
+	if (adapter->is_ecat && adapter->ethercat_polling &&
+	    !(rd32(IGC_STATUS) & IGC_STATUS_LU))
+		hw->mac.get_link_status = 1;
+
 	link = igc_has_link(adapter);
 
 	if (likely(adapter->is_ecat)) {
-		if (adapter->ecat_dev) {
+		if (adapter->is_ecat) {
 			ethercat_device_set_link(adapter->ecat_dev, link);
 		}
 	
@@ -5888,7 +5914,7 @@ static irqreturn_t igc_intr(int irq, void *data)
 
 static void igc_free_irq(struct igc_adapter *adapter)
 {
-	if ((adapter->is_ecat) && (ethercat_polling != 0)) {
+	if ((adapter->is_ecat) && (adapter->ethercat_polling != 0)) {
 		return;
 	}
 
@@ -5923,7 +5949,7 @@ static int igc_request_irq(struct igc_adapter *adapter)
 	}
 
 	if (adapter->flags & IGC_FLAG_HAS_MSIX) {
-		if ((adapter->is_ecat) && (ethercat_polling != 0)) {
+		if ((adapter->is_ecat) && (adapter->ethercat_polling != 0)) {
 			goto request_done;
 		}
 
@@ -5945,7 +5971,7 @@ static int igc_request_irq(struct igc_adapter *adapter)
 
 	igc_assign_vector(adapter->q_vector[0], 0);
 
-	if ((adapter->is_ecat) && (ethercat_polling != 0)) {
+	if ((adapter->is_ecat) && (adapter->ethercat_polling != 0)) {
 		goto request_done;
 	}
 
@@ -5960,9 +5986,7 @@ static int igc_request_irq(struct igc_adapter *adapter)
 		adapter->flags &= ~IGC_FLAG_HAS_MSI;
 	}
 	
-	if (!adapter->is_ecat) {
-		irq_flags = IRQF_SHARED;
-	}
+	irq_flags |= IRQF_SHARED;
 
 	err = request_irq(pdev->irq, &igc_intr, irq_flags,
 			  netdev->name, adapter);
@@ -6145,64 +6169,101 @@ static int igc_ioctl(struct net_device *netdev, struct ifreq *ifr, int cmd)
 		return igc_ptp_get_ts_config(netdev, ifr);
 	case SIOCSHWTSTAMP:
 		return igc_ptp_set_ts_config(netdev, ifr);
-	case ETHERCAT_DEVICE_NET_DEVICE_DO_POLL: {
+	case ETHERCAT_DEVICE_NET_DEVICE_DO_POLL_TX: {
 		struct igc_adapter *adapter = netdev_priv(netdev);
 		struct igc_q_vector *q_vector = adapter->q_vector[0];
-		int budget = 64;
 		bool clean_complete = true;
+		unsigned long flags;
 
 		if (!adapter->is_ecat) {
 			return -EOPNOTSUPP;
 		}
 
+		// This ioctl can be re-entered from ethercat_device_receive()
+		// while ecat_clean_lock is already held by the in-flight poll
+		// (igc_poll / DO_POLL_RX). A plain spin_lock would self-deadlock,
+		// so try and bail out if the rings are already being cleaned.
+		if (!spin_trylock_irqsave(&adapter->ecat_clean_lock, flags)) {
+			local_irq_restore(flags);
+			return 1;
+		}
 		if (q_vector->tx.ring) {
-			clean_complete = igc_clean_tx_irq(q_vector, budget);
+			clean_complete = igc_clean_tx_irq(q_vector, 1);
+		}
+		spin_unlock_irqrestore(&adapter->ecat_clean_lock, flags);
+
+		if (!clean_complete)
+			return 1;
+
+		return 0;
+	}
+	case ETHERCAT_DEVICE_NET_DEVICE_DO_POLL_RX: {
+		struct igc_adapter *adapter = netdev_priv(netdev);
+		struct igc_q_vector *q_vector = adapter->q_vector[0];
+		int budget = 64;
+		bool clean_complete = true;
+		unsigned long flags;
+
+		if (!adapter->is_ecat) {
+			return -EOPNOTSUPP;
 		}
 
+		spin_lock_irqsave(&adapter->ecat_clean_lock, flags);
 		if (q_vector->rx.ring) {
 			int cleaned = igc_clean_rx_irq(q_vector, budget);
 
-			if (cleaned >= budget) 
+			if (cleaned >= budget)
 				clean_complete = false;
 		}
-		if (!clean_complete) 
+		spin_unlock_irqrestore(&adapter->ecat_clean_lock, flags);
+		if (!clean_complete)
 			return 1;
 
 		return 0;
 	}
 	case ETHERCAT_DEVICE_NET_DEVICE_SET_POLLING: {
-		int do_reopen = ethercat_polling != 1;
 		struct igc_adapter *adapter = netdev_priv(netdev);
+		int err;
 		if (!adapter->is_ecat) {
 			return -EOPNOTSUPP;
 		}
-
-		if (do_reopen) {
-			igc_close(netdev);
+		if (adapter->ethercat_polling) {
+			return 1;
 		}
-
-		ethercat_polling = 1;
-
-		if (do_reopen) {
-			igc_open(netdev);
+		rtnl_lock();
+		err = igc_close(netdev);
+		if (err) {
+			rtnl_unlock();
+			return err;
+		}
+		adapter->ethercat_polling = true;
+		err = igc_open(netdev);
+		rtnl_unlock();
+		if (err) {
+			return err;
 		}
 		return 1;
 	}
 	case ETHERCAT_DEVICE_NET_DEVICE_RESET_POLLING: {
-		int do_reopen = ethercat_polling != 0;
 		struct igc_adapter *adapter = netdev_priv(netdev);
+		int err;
 		if (!adapter->is_ecat) {
 			return -EOPNOTSUPP;
 		}
-
-		if (do_reopen) {
-			igc_close(netdev);
+		if (!adapter->ethercat_polling) {
+			return 1;
 		}
-
-		ethercat_polling = 0;
-
-		if (do_reopen) {
-			igc_open(netdev);
+		rtnl_lock();
+		err = igc_close(netdev);
+		if (err) {
+			rtnl_unlock();
+			return err;
+		}
+		adapter->ethercat_polling = false;
+		err = igc_open(netdev);
+		rtnl_unlock();
+		if (err) {
+			return err;
 		}
 		return 1;
 	}
@@ -6212,7 +6273,7 @@ static int igc_ioctl(struct net_device *netdev, struct ifreq *ifr, int cmd)
 			return -EOPNOTSUPP;
 		}
 
-		if (ethercat_polling == 0) {
+		if (adapter->ethercat_polling == 0) {
 			return 0;
 		} 
 
@@ -6930,14 +6991,21 @@ static int igc_probe(struct pci_dev *pdev,
 	if (ethercat_mac_addr_count > 0) {
 		for (cnt = 0; cnt < ethercat_mac_addr_count; ++cnt) {
 			char ethercat_dev_addr[6];
-			parse_macaddr(ethercat_mac_addr[cnt], ethercat_dev_addr);
+			if (parse_macaddr(ethercat_mac_addr[cnt], ethercat_dev_addr) != 0)
+				continue;
 
 			if (ether_addr_equal(netdev->dev_addr, ethercat_dev_addr)) {
 				int i = 0;
 
 				dev_info(&pdev->dev, "attaching as EtherCAT interface\n");
 				adapter->is_ecat = true;
+				adapter->ethercat_polling = false;
 				adapter->ecat_dev = ethercat_device_create(netdev);
+				if (!adapter->ecat_dev) {
+					dev_err(&pdev->dev, "EtherCAT device creation failed, using normal interface\n");
+					adapter->is_ecat = false;
+					break;
+				}
 
 				/* set low ITR values */
 				adapter->rx_itr_setting = 0;
@@ -7023,10 +7091,6 @@ static void igc_remove(struct pci_dev *pdev)
 	struct net_device *netdev = pci_get_drvdata(pdev);
 	struct igc_adapter *adapter = netdev_priv(netdev);
 
-	if (adapter->ecat_dev) {
-		ethercat_device_destroy(adapter->ecat_dev);
-	}
-
 	pm_runtime_get_noresume(&pdev->dev);
 
 	igc_flush_nfc_rules(adapter);
@@ -7043,6 +7107,15 @@ static void igc_remove(struct pci_dev *pdev)
 
 	cancel_work_sync(&adapter->reset_task);
 	cancel_work_sync(&adapter->watchdog_task);
+	/* The watchdog task may have re-armed the timer at its tail, so
+	 * delete it again after the task has been cancelled.
+	 */
+	del_timer_sync(&adapter->watchdog_timer);
+
+	if (adapter->is_ecat) {
+		ethercat_device_destroy(adapter->ecat_dev);
+		adapter->ecat_dev = NULL;
+	}
 
 	/* Release control of h/w to f/w.  If f/w is AMT enabled, this
 	 * would have already happened in close and is redundant.

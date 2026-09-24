@@ -227,7 +227,7 @@ MODULE_FIRMWARE(FIRMWARE_TG3);
 MODULE_FIRMWARE(FIRMWARE_TG357766);
 MODULE_FIRMWARE(FIRMWARE_TG3TSO);
 MODULE_FIRMWARE(FIRMWARE_TG3TSO5);
-MODULE_SOFTDEP("pre: ethercat");
+MODULE_SOFTDEP("pre: ethercat_chardev");
 
 static int tg3_debug = -1;	/* -1 == use TG3_DEF_MSG_ENABLE as value */
 module_param(tg3_debug, int, 0);
@@ -14130,7 +14130,11 @@ static int tg3_ioctl(struct net_device *dev, struct ifreq *ifr, int cmd)
 
 	case SIOCGHWTSTAMP:
 		return tg3_hwtstamp_get(dev, ifr);
-	case ETHERCAT_DEVICE_NET_DEVICE_DO_POLL: {
+	case ETHERCAT_DEVICE_NET_DEVICE_DO_POLL_TX: {
+		int budget = 64;
+		return tg3_poll(&tp->napi[0].napi, budget);
+	}
+	case ETHERCAT_DEVICE_NET_DEVICE_DO_POLL_RX: {
 		int budget = 64;
 		return tg3_poll(&tp->napi[0].napi, budget);
 	}
@@ -18069,7 +18073,8 @@ static int tg3_init_one(struct pci_dev *pdev,
 	if (ethercat_mac_addr_count > 0) {
 		for (cnt = 0; cnt < ethercat_mac_addr_count; ++cnt) {
 			char ethercat_dev_addr[6];
-			parse_macaddr(ethercat_mac_addr[cnt], ethercat_dev_addr);
+			if (parse_macaddr(ethercat_mac_addr[cnt], ethercat_dev_addr) != 0)
+				continue;
 
 			if (ether_addr_equal(dev->dev_addr, ethercat_dev_addr)) {
 				//int i = 0;
@@ -18079,6 +18084,11 @@ static int tg3_init_one(struct pci_dev *pdev,
 				tp->ecat_dev_init = 1;
 				tp->ecat_dev = ethercat_device_create(dev);
 				tp->ecat_dev_init = 0;
+				if (!tp->ecat_dev) {
+					dev_err(&pdev->dev, "EtherCAT device creation failed, using normal interface\n");
+					tp->is_ecat = false;
+					break;
+				}
 
 				// TODO check this, taken from igb
 #if 0

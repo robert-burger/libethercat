@@ -260,7 +260,10 @@ struct igc_adapter {
 	} perout[IGC_N_PEROUT];
 	
 	bool is_ecat;
+	bool ethercat_polling;
 	struct ethercat_device *ecat_dev;
+	/* serializes ecat ring cleaning (IRQ poll vs. DO_POLL ioctls) */
+	spinlock_t ecat_clean_lock;
 };
 
 void igc_up(struct igc_adapter *adapter);

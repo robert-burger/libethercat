@@ -620,6 +620,8 @@ struct rtl8169_private {
 	u32 irq_mask;
 	struct clk *clk;
 	spinlock_t lock;        /* spin lock flag */
+	/* serializes ecat ring cleaning (IRQ poll vs. DO_POLL ioctls) */
+	spinlock_t ecat_clean_lock;
 
 	struct {
 		DECLARE_BITMAP(flags, RTL_FLAG_MAX);
@@ -643,6 +645,7 @@ struct rtl8169_private {
 	u32 ocp_base;
 	
 	bool is_ecat;
+	bool ethercat_polling;
 	struct ethercat_device *ecat_dev;
 };
 
@@ -652,15 +655,12 @@ static int ethercat_mac_addr_count;
 module_param_array(ethercat_mac_addr, charp, &ethercat_mac_addr_count,  0660);
 MODULE_PARM_DESC(ethercat_mac_addr, "List of MAC addresses to use as EtherCAT device");
 
-static unsigned int ethercat_polling;
-module_param(ethercat_polling, uint, 0);
-MODULE_PARM_DESC(ethercat_polling, "Set interface to polling mode (no interrupt) for EtherCAT case");
 
 typedef void (*rtl_generic_fct)(struct rtl8169_private *tp);
 
 MODULE_AUTHOR("Realtek and the Linux r8169 crew <netdev@vger.kernel.org>");
 MODULE_DESCRIPTION("RealTek RTL-8169 Gigabit Ethernet driver");
-MODULE_SOFTDEP("pre: realtek");
+MODULE_SOFTDEP("pre: ethercat_chardev");
 MODULE_LICENSE("GPL");
 MODULE_FIRMWARE(FIRMWARE_8168D_1);
 MODULE_FIRMWARE(FIRMWARE_8168D_2);
@@ -3955,8 +3955,12 @@ static void rtl8169_tx_clear_range(struct rtl8169_private *tp, u32 start,
 			struct sk_buff *skb = tx_skb->skb;
 
 			rtl8169_unmap_tx_skb(tp, entry);
-			if (unlikely(!tp->ecat_dev) && skb)
-				dev_consume_skb_any(skb);
+			if (skb) {
+				if (tp->is_ecat)
+					ethercat_device_sent_finished(tp->ecat_dev, skb);
+				else
+					dev_consume_skb_any(skb);
+			}
 		}
 	}
 }
@@ -3964,13 +3968,13 @@ static void rtl8169_tx_clear_range(struct rtl8169_private *tp, u32 start,
 static void rtl8169_tx_clear(struct rtl8169_private *tp)
 {
 	rtl8169_tx_clear_range(tp, tp->dirty_tx, NUM_TX_DESC);
-	if (unlikely(!tp->ecat_dev))
+	if (unlikely(!tp->is_ecat))
 		netdev_reset_queue(tp->dev);
 }
 
 static void rtl8169_cleanup(struct rtl8169_private *tp, bool going_down)
 {
-	if (unlikely(!tp->ecat_dev)) {
+	if (unlikely(!tp->is_ecat)) {
 		napi_disable(&tp->napi);
 	}
 
@@ -4015,7 +4019,7 @@ static void rtl_reset_work(struct rtl8169_private *tp)
 {
 	int i;
 
-	if (unlikely(!tp->ecat_dev)) {
+	if (unlikely(!tp->is_ecat)) {
 		netif_stop_queue(tp->dev);
 	}
 
@@ -4024,7 +4028,7 @@ static void rtl_reset_work(struct rtl8169_private *tp)
 	for (i = 0; i < NUM_RX_DESC; i++)
 		rtl8169_mark_to_asic(tp->RxDescArray + i);
 
-	if (unlikely(!tp->ecat_dev)) {
+	if (unlikely(!tp->is_ecat)) {
 		napi_enable(&tp->napi);
 	}
 	rtl_hw_start(tp);
@@ -4034,7 +4038,7 @@ static void rtl8169_tx_timeout(struct net_device *dev, unsigned int txqueue)
 {
 	struct rtl8169_private *tp = netdev_priv(dev);
 
-	if (unlikely(!tp->ecat_dev)) {
+	if (unlikely(!tp->is_ecat)) {
 		rtl_schedule_task(tp, RTL_FLAG_TASK_RESET_PENDING);
 	}
 }
@@ -4281,7 +4285,7 @@ static netdev_tx_t rtl8169_start_xmit(struct sk_buff *skb,
 	u32 opts[2];
 	unsigned long flags;
 
-	if (tp->ecat_dev && !ethercat_polling)
+	if (tp->is_ecat && !tp->ethercat_polling)
         	spin_lock_irqsave(&tp->lock, flags);
 
 	if (unlikely(!rtl_tx_slots_avail(tp))) {
@@ -4320,7 +4324,7 @@ static netdev_tx_t rtl8169_start_xmit(struct sk_buff *skb,
 	/* Force memory writes to complete before releasing descriptor */
 	dma_wmb();
 
-	if (likely(tp->ecat_dev))
+	if (likely(tp->is_ecat))
 		door_bell = true;
 	else
 		door_bell = __netdev_sent_queue(dev, skb->len, netdev_xmit_more());
@@ -4330,8 +4334,8 @@ static netdev_tx_t rtl8169_start_xmit(struct sk_buff *skb,
 	/* rtl_tx needs to see descriptor changes before updated tp->cur_tx */
 	smp_wmb();
 
-	if (tp->ecat_dev) {
-		WRITE_ONCE(tp->cur_tx, ((entry + 1) % NUM_TX_DESC));
+	if (tp->is_ecat) {
+		WRITE_ONCE(tp->cur_tx, tp->cur_tx + frags + 1);
 		smp_mb__after_atomic();
 	} else
 		WRITE_ONCE(tp->cur_tx, tp->cur_tx + frags + 1);
@@ -4342,7 +4346,7 @@ static netdev_tx_t rtl8169_start_xmit(struct sk_buff *skb,
 		 * not miss a ring update when it notices a stopped queue.
 		 */
 		smp_wmb();
-		if (unlikely(!tp->ecat_dev)) {
+		if (unlikely(!tp->is_ecat)) {
 			netif_stop_queue(dev);
 		}
 		/* Sync with rtl_tx:
@@ -4353,7 +4357,7 @@ static netdev_tx_t rtl8169_start_xmit(struct sk_buff *skb,
 		 * can't.
 		 */
 		smp_mb__after_atomic();
-		if (unlikely(!tp->ecat_dev) && rtl_tx_slots_avail(tp))
+		if (unlikely(!tp->is_ecat) && rtl_tx_slots_avail(tp))
 			netif_start_queue(dev);
 		door_bell = true;
 	}
@@ -4361,7 +4365,7 @@ static netdev_tx_t rtl8169_start_xmit(struct sk_buff *skb,
 	if (door_bell)
 		rtl8169_doorbell(tp);
 
-	if (tp->ecat_dev && !ethercat_polling)
+	if (tp->is_ecat && !tp->ethercat_polling)
         	spin_unlock_irqrestore(&tp->lock, flags);
 
 	return NETDEV_TX_OK;
@@ -4369,18 +4373,18 @@ static netdev_tx_t rtl8169_start_xmit(struct sk_buff *skb,
 err_dma_1:
 	rtl8169_unmap_tx_skb(tp, entry);
 err_dma_0:
-	if (unlikely(!tp->ecat_dev)) 
+	if (unlikely(!tp->is_ecat)) 
 		dev_kfree_skb_any(skb);
 	dev->stats.tx_dropped++;
-	if (tp->ecat_dev && !ethercat_polling)
+	if (tp->is_ecat && !tp->ethercat_polling)
         	spin_unlock_irqrestore(&tp->lock, flags);
-	return NETDEV_TX_OK;
+	return tp->is_ecat ? NETDEV_TX_BUSY : NETDEV_TX_OK;
 
 err_stop_0:
-	if (unlikely(!tp->ecat_dev))
+	if (unlikely(!tp->is_ecat))
 		netif_stop_queue(dev);
 	dev->stats.tx_dropped++;
-	if (tp->ecat_dev && !ethercat_polling)
+	if (tp->is_ecat && !tp->ethercat_polling)
         	spin_unlock_irqrestore(&tp->lock, flags);
 	return NETDEV_TX_BUSY;
 }
@@ -4469,31 +4473,34 @@ static void rtl_tx(struct net_device *dev, struct rtl8169_private *tp,
 	unsigned int dirty_tx, bytes_compl = 0, pkts_compl = 0;
 	struct sk_buff *skb;
 
-	if (tp->ecat_dev) {
+	if (tp->is_ecat) {
 		u32 status;
 
-		while (tp->cur_tx != tp->dirty_tx) {
-			unsigned int entry = tp->dirty_tx % NUM_TX_DESC;
-			smp_store_mb(tp->dirty_tx, (entry + 1) % NUM_TX_DESC);
+		dirty_tx = tp->dirty_tx;
+		while (READ_ONCE(tp->cur_tx) != dirty_tx) {
+			unsigned int entry = dirty_tx % NUM_TX_DESC;
 
 			status = le32_to_cpu(tp->TxDescArray[entry].opts1);
 			if (status & DescOwn)
 				break;
 
+			smp_store_mb(tp->dirty_tx, dirty_tx + 1);
+
 			skb = tp->tx_skb[entry].skb;
 			rtl8169_unmap_tx_skb(tp, entry);
 
 			if (skb) {
-				pkts_compl++;
-				bytes_compl += skb->len;
+				ethercat_device_sent_finished(tp->ecat_dev, skb);
+				tp->tx_skb[entry].skb = NULL;
 			}
+			dirty_tx++;
 		}
-		
-		if (tp->cur_tx != dirty_tx) {
+
+		if (READ_ONCE(tp->cur_tx) != dirty_tx) {
 			rtl8169_doorbell(tp);
 		}
-		
-		return; 
+
+		return;
 	}
 
 	dirty_tx = tp->dirty_tx;
@@ -4512,17 +4519,17 @@ static void rtl_tx(struct net_device *dev, struct rtl8169_private *tp,
 		if (skb) {
 			pkts_compl++;
 			bytes_compl += skb->len;
-			if (!tp->ecat_dev) {
+			if (!tp->is_ecat) {
 				napi_consume_skb(skb, budget);
 			}
 		}
 		dirty_tx++;
-		if (tp->ecat_dev)
+		if (tp->is_ecat)
 			dirty_tx = dirty_tx % NUM_TX_DESC;
 	}
 
 	if (tp->dirty_tx != dirty_tx) {
-		if (unlikely(!tp->ecat_dev)) {
+		if (unlikely(!tp->is_ecat)) {
 			netdev_completed_queue(dev, pkts_compl, bytes_compl);
 		}
 
@@ -4536,7 +4543,7 @@ static void rtl_tx(struct net_device *dev, struct rtl8169_private *tp,
 		 * ring status.
 		 */
 		smp_store_mb(tp->dirty_tx, dirty_tx);
-		if (unlikely(!tp->ecat_dev)) {
+		if (unlikely(!tp->is_ecat)) {
 			if (netif_queue_stopped(dev) && rtl_tx_slots_avail(tp))
 				netif_wake_queue(dev);
 		}
@@ -4582,9 +4589,6 @@ static int rtl_rx(struct net_device *dev, struct rtl8169_private *tp, int budget
 		dma_addr_t addr;
 		u32 status;
 		
-		if (tp->ecat_dev)
-			tp->cur_rx = tp->cur_rx % NUM_RX_DESC;
-
 		status = le32_to_cpu(desc->opts1);
 		if (status & DescOwn)
 			break;
@@ -4624,7 +4628,7 @@ static int rtl_rx(struct net_device *dev, struct rtl8169_private *tp, int budget
 			goto release_descriptor;
 		}
 
-		if (!tp->ecat_dev) {
+		if (!tp->is_ecat) {
 			skb = napi_alloc_skb(&tp->napi, pkt_size);
 
 			if (unlikely(!skb)) {
@@ -4638,7 +4642,7 @@ static int rtl_rx(struct net_device *dev, struct rtl8169_private *tp, int budget
 
 		dma_sync_single_for_cpu(d, addr, pkt_size, DMA_FROM_DEVICE);
 		prefetch(rx_buf);
-		if (likely(tp->ecat_dev)) {
+		if (likely(tp->is_ecat)) {
 			ethercat_device_receive(tp->ecat_dev, rx_buf, pkt_size);
 			dma_sync_single_for_device(d, addr, pkt_size, DMA_FROM_DEVICE);
 			goto release_descriptor;
@@ -4674,12 +4678,10 @@ static irqreturn_t rtl8169_interrupt(int irq, void *dev_instance)
 	struct rtl8169_private *tp = dev_instance;
 	u32 status = rtl_get_events(tp);
 
-	if (!tp->ecat_dev) {
-		if ((status & 0xffff) == 0xffff || !(status & tp->irq_mask))
-			return IRQ_NONE;
-	}
+	if ((status & 0xffff) == 0xffff || !(status & tp->irq_mask))
+		return IRQ_NONE;
 
-	if (unlikely(!tp->ecat_dev) && unlikely(status & SYSErr)) {
+	if (unlikely(!tp->is_ecat) && unlikely(status & SYSErr)) {
 		rtl8169_pcierr_interrupt(tp->dev);
 		goto out;
 	}
@@ -4687,7 +4689,7 @@ static irqreturn_t rtl8169_interrupt(int irq, void *dev_instance)
 	if (status & LinkChg)
 		phy_mac_interrupt(tp->phydev);
 
-	if (unlikely(!tp->ecat_dev)) {
+	if (unlikely(!tp->is_ecat)) {
 		if (unlikely(status & RxFIFOOver &&
 					tp->mac_version == RTL_GIGA_MAC_VER_11)) {
 			netif_stop_queue(tp->dev);
@@ -4716,13 +4718,13 @@ static void rtl_task(struct work_struct *work)
 
 	rtnl_lock();
 
-	if ((unlikely(!tp->ecat_dev) && !netif_running(tp->dev)) ||
+	if ((unlikely(!tp->is_ecat) && !netif_running(tp->dev)) ||
 	    !test_bit(RTL_FLAG_TASK_ENABLED, tp->wk.flags))
 		goto out_unlock;
 
 	if (test_and_clear_bit(RTL_FLAG_TASK_RESET_PENDING, tp->wk.flags)) {
 		rtl_reset_work(tp);
-		if (unlikely(!tp->ecat_dev))
+		if (unlikely(!tp->is_ecat))
 			netif_wake_queue(tp->dev);
 	}
 out_unlock:
@@ -4735,18 +4737,21 @@ int rtl8169_poll(struct napi_struct *napi, int budget)
 	struct net_device *dev = tp->dev;
 	int work_done;
 	unsigned long flags;
+	unsigned long cflags;
 
-	if (likely(tp->ecat_dev)) {
+	if (likely(tp->is_ecat)) {
+		spin_lock_irqsave(&tp->ecat_clean_lock, cflags);
 		spin_lock_irqsave(&tp->lock, flags);
 		rtl_tx(dev, tp, budget);
 		spin_unlock_irqrestore(&tp->lock, flags);
+		work_done = rtl_rx(dev, tp, budget);
+		spin_unlock_irqrestore(&tp->ecat_clean_lock, cflags);
 	} else {
 		rtl_tx(dev, tp, budget);
+		work_done = rtl_rx(dev, tp, budget);
 	}
 
-	work_done = rtl_rx(dev, tp, budget);
-
-	if (likely(tp->ecat_dev) || (work_done < budget && napi_complete_done(napi, work_done)))
+	if (likely(tp->is_ecat) || (work_done < budget && napi_complete_done(napi, work_done)))
 		rtl_irq_enable(tp);
 
 	return work_done;
@@ -4757,13 +4762,13 @@ static void r8169_phylink_handler(struct net_device *ndev)
 	struct rtl8169_private *tp = netdev_priv(ndev);
 
 	if (netif_carrier_ok(ndev)) {
-		if (tp->ecat_dev) {
+		if (tp->is_ecat) {
 			ethercat_device_set_link(tp->ecat_dev, 1);
 		}
 		rtl_link_chg_patch(tp);
 		pm_request_resume(&tp->pci_dev->dev);
 	} else {
-		if (tp->ecat_dev) {
+		if (tp->is_ecat) {
 			ethercat_device_set_link(tp->ecat_dev, 0);
 		}
 
@@ -4788,7 +4793,7 @@ static int r8169_phy_connect(struct rtl8169_private *tp)
 	if (ret)
 		return ret;
 
-	if (!tp->supports_gmii || tp->ecat_dev)
+	if (!tp->supports_gmii || tp->is_ecat)
 		phy_set_max_speed(phydev, SPEED_100);
 
 	phy_attached_info(phydev);
@@ -4821,7 +4826,7 @@ static void rtl8169_up(struct rtl8169_private *tp)
 	phy_init_hw(tp->phydev);
 	phy_resume(tp->phydev);
 	rtl8169_init_phy(tp);
-	if (!tp->ecat_dev) {
+	if (!tp->is_ecat) {
 		napi_enable(&tp->napi);
 	}
 	set_bit(RTL_FLAG_TASK_ENABLED, tp->wk.flags);
@@ -4829,7 +4834,7 @@ static void rtl8169_up(struct rtl8169_private *tp)
 
 	phy_start(tp->phydev);
 
-	if (tp->ecat_dev) {
+	if (tp->is_ecat) {
 		schedule_work(&tp->watchdog_task);
 	}
 }
@@ -4841,7 +4846,7 @@ static int rtl8169_close(struct net_device *dev)
 
 	pm_runtime_get_sync(&pdev->dev);
 
-	if (!tp->ecat_dev) {
+	if (!tp->is_ecat) {
 		netif_stop_queue(dev);
 	}
 	rtl8169_down(tp);
@@ -4849,11 +4854,11 @@ static int rtl8169_close(struct net_device *dev)
 
 	cancel_work_sync(&tp->wk.work);
 
-	if (tp->ecat_dev) {
+	if (tp->is_ecat) {
 		cancel_work_sync(&tp->watchdog_task);
 	} 
 
-	if (!tp->ecat_dev || !ethercat_polling) {
+	if (!tp->is_ecat || !tp->ethercat_polling) {
 		free_irq(pci_irq_vector(pdev, 0), tp);
 	}
 
@@ -4889,7 +4894,7 @@ static int rtl_open(struct net_device *dev)
 
 	pm_runtime_get_sync(&pdev->dev);
 
-	if (tp->ecat_dev) {
+	if (tp->is_ecat) {
 		ethercat_device_set_link(tp->ecat_dev, 0);
 	}
 
@@ -4913,7 +4918,7 @@ static int rtl_open(struct net_device *dev)
 
 	rtl_request_firmware(tp);
 
-	if (!tp->is_ecat || !ethercat_polling) {
+	if (!tp->is_ecat || !tp->ethercat_polling) {
 		irqflags = IRQF_SHARED;
 		retval = request_irq(pci_irq_vector(pdev, 0), rtl8169_interrupt,
 				irqflags, dev->name, tp);
@@ -4928,7 +4933,7 @@ static int rtl_open(struct net_device *dev)
 	rtl8169_up(tp);
 	rtl8169_init_counter_offsets(tp);
 
-	if (!tp->ecat_dev) {
+	if (!tp->is_ecat) {
 		netif_start_queue(dev);
 	}
 out:
@@ -4989,7 +4994,7 @@ rtl8169_get_stats64(struct net_device *dev, struct rtnl_link_stats64 *stats)
 
 static void rtl8169_net_suspend(struct rtl8169_private *tp)
 {
-	if (tp->ecat_dev) {
+	if (tp->is_ecat) {
 		rtl8169_down(tp);
 	} else {
 		netif_device_detach(tp->dev);
@@ -5005,7 +5010,7 @@ static int rtl8169_runtime_resume(struct device *dev)
 {
 	struct rtl8169_private *tp = dev_get_drvdata(dev);
 
-	if (tp->ecat_dev) { 
+	if (tp->is_ecat) { 
 		return -EBUSY;
 	}
 
@@ -5024,7 +5029,7 @@ static int __maybe_unused rtl8169_suspend(struct device *device)
 {
 	struct rtl8169_private *tp = dev_get_drvdata(device);
 	
-	if (tp->ecat_dev) { 
+	if (tp->is_ecat) { 
 		return -EBUSY;
 	}
 
@@ -5041,7 +5046,7 @@ static int __maybe_unused rtl8169_resume(struct device *device)
 {
 	struct rtl8169_private *tp = dev_get_drvdata(device);
 	
-	if (tp->ecat_dev) { 
+	if (tp->is_ecat) { 
 		return -EBUSY;
 	}
 
@@ -5059,7 +5064,7 @@ static int rtl8169_runtime_suspend(struct device *device)
 {
 	struct rtl8169_private *tp = dev_get_drvdata(device);
 	
-	if (tp->ecat_dev) { 
+	if (tp->is_ecat) { 
 		return -EBUSY;
 	}
 
@@ -5080,7 +5085,7 @@ static int rtl8169_runtime_idle(struct device *device)
 {
 	struct rtl8169_private *tp = dev_get_drvdata(device);
 	
-	if (tp->ecat_dev) { 
+	if (tp->is_ecat) { 
 		return -EBUSY;
 	}
 
@@ -5139,17 +5144,22 @@ static void rtl_remove_one(struct pci_dev *pdev)
 {
 	struct rtl8169_private *tp = pci_get_drvdata(pdev);
 	
-	if (tp->ecat_dev) {
-		ethercat_device_destroy(tp->ecat_dev);
-
+	if (tp->is_ecat) {
 		del_timer_sync(&tp->watchdog_timer);
 		cancel_work_sync(&tp->watchdog_task);
+		/* The watchdog task may have re-armed the timer at its tail, so
+		 * delete it again after the task has been cancelled.
+		 */
+		del_timer_sync(&tp->watchdog_timer);
+
+		ethercat_device_destroy(tp->ecat_dev);
+		tp->ecat_dev = NULL;
 	}
 
 	if (pci_dev_run_wake(pdev))
 		pm_runtime_get_noresume(&pdev->dev);
 
-	if (!tp->ecat_dev) {
+	if (!tp->is_ecat) {
 		unregister_netdev(tp->dev);
 	}
 
@@ -5166,20 +5176,42 @@ static int rtl_do_ioctl(struct net_device *netdev, struct ifreq *ifr, int cmd)
 {
 	switch (cmd) {
 		case ETHERCAT_DEVICE_NET_DEVICE_DO_POLL_TX: {
-			return 1;
+			struct rtl8169_private *tp = netdev_priv(netdev);
+			struct net_device *dev = tp->dev;
+			unsigned long flags;
+
+			if (!tp->is_ecat) {
+				return -EOPNOTSUPP;
+			}
+
+			// This ioctl can be re-entered from ethercat_device_receive()
+			// while ecat_clean_lock is already held by the in-flight poll
+			// (DO_POLL_RX). A plain spin_lock would self-deadlock, so try
+			// and bail out if the rings are already being cleaned.
+			if (!spin_trylock_irqsave(&tp->ecat_clean_lock, flags)) {
+				local_irq_restore(flags);
+				return 1;
+			}
+			rtl_tx(dev, tp, 64);
+			spin_unlock_irqrestore(&tp->ecat_clean_lock, flags);
+
+			return (tp->cur_tx != tp->dirty_tx) ? 1 : 0;
 		}
 		case ETHERCAT_DEVICE_NET_DEVICE_DO_POLL_RX: {
 			struct rtl8169_private *tp = netdev_priv(netdev);
 			struct net_device *dev = tp->dev;
 			int work_done;
 			int budget = 64;
+			unsigned long flags;
 
 			if (!tp->is_ecat) {
 				return -EOPNOTSUPP;
 			}
 
+			spin_lock_irqsave(&tp->ecat_clean_lock, flags);
 			rtl_tx(dev, tp, budget);
 			work_done = rtl_rx(dev, tp, budget);
+			spin_unlock_irqrestore(&tp->ecat_clean_lock, flags);
 
 			if (work_done >= budget)
 				return 1;
@@ -5187,48 +5219,58 @@ static int rtl_do_ioctl(struct net_device *netdev, struct ifreq *ifr, int cmd)
 			return 0;
 		}
 		case ETHERCAT_DEVICE_NET_DEVICE_SET_POLLING: {
-			int do_reopen = ethercat_polling != 1;
-			struct rtl8169_private *tp = netdev_priv(netdev);
-			if (!tp->is_ecat) {
-				return -EOPNOTSUPP;
-			}
-
-			if (do_reopen) {
-				rtl8169_close(netdev);
-			}
-
-			ethercat_polling = 1;
-
-			if (do_reopen) {
-				rtl_open(netdev);
-			}
+		struct rtl8169_private *tp = netdev_priv(netdev);
+		int err;
+		if (!tp->is_ecat) {
+			return -EOPNOTSUPP;
+		}
+		if (tp->ethercat_polling) {
 			return 1;
 		}
-		case ETHERCAT_DEVICE_NET_DEVICE_RESET_POLLING: {
-			int do_reopen = ethercat_polling != 0;
-			struct rtl8169_private *tp = netdev_priv(netdev);
-			if (!tp->is_ecat) {
-				return -EOPNOTSUPP;
-			}
-
-			if (do_reopen) {
-				rtl8169_close(netdev);
-			}
-
-			ethercat_polling = 0;
-
-			if (do_reopen) {
-				rtl_open(netdev);
-			}
+		rtnl_lock();
+		err = rtl8169_close(netdev);
+		if (err) {
+			rtnl_unlock();
+			return err;
+		}
+		tp->ethercat_polling = true;
+		err = rtl_open(netdev);
+		rtnl_unlock();
+		if (err) {
+			return err;
+		}
+		return 1;
+	}
+	case ETHERCAT_DEVICE_NET_DEVICE_RESET_POLLING: {
+		struct rtl8169_private *tp = netdev_priv(netdev);
+		int err;
+		if (!tp->is_ecat) {
+			return -EOPNOTSUPP;
+		}
+		if (!tp->ethercat_polling) {
 			return 1;
 		}
-		case ETHERCAT_DEVICE_NET_DEVICE_GET_POLLING: {
+		rtnl_lock();
+		err = rtl8169_close(netdev);
+		if (err) {
+			rtnl_unlock();
+			return err;
+		}
+		tp->ethercat_polling = false;
+		err = rtl_open(netdev);
+		rtnl_unlock();
+		if (err) {
+			return err;
+		}
+		return 1;
+	}
+	case ETHERCAT_DEVICE_NET_DEVICE_GET_POLLING: {
 			struct rtl8169_private *tp = netdev_priv(netdev);
 			if (!tp->is_ecat) {
 				return -EOPNOTSUPP;
 			}
 
-			if (ethercat_polling == 0) {
+			if (tp->ethercat_polling == 0) {
 				return 0;
 			} 
 
@@ -5678,7 +5720,7 @@ static int rtl_init_one(struct pci_dev *pdev, const struct pci_device_id *ent)
 
 	dev->ethtool_ops = &rtl8169_ethtool_ops;
 
-	if (!tp->ecat_dev) {
+	if (!tp->is_ecat) {
 		netif_napi_add(dev, &tp->napi, rtl8169_poll, NAPI_POLL_WEIGHT);
 	}
 
@@ -5744,6 +5786,7 @@ static int rtl_init_one(struct pci_dev *pdev, const struct pci_device_id *ent)
 		return rc;
 
 	spin_lock_init(&tp->lock);
+	spin_lock_init(&tp->ecat_clean_lock);
 
 	/* check if we should use this one as EtherCAT device 
 	*/ 
@@ -5753,14 +5796,21 @@ static int rtl_init_one(struct pci_dev *pdev, const struct pci_device_id *ent)
 	if (ethercat_mac_addr_count > 0) {
 		for (cnt = 0; cnt < ethercat_mac_addr_count; ++cnt) {
 			char ethercat_dev_addr[6];
-			parse_macaddr(ethercat_mac_addr[cnt], ethercat_dev_addr);
+			if (parse_macaddr(ethercat_mac_addr[cnt], ethercat_dev_addr) != 0)
+				continue;
 
 			if (ether_addr_equal(dev->dev_addr, ethercat_dev_addr)) {
 				struct ethtool_coalesce ec;
 
 				dev_info(&pdev->dev, "attaching as EtherCAT interface\n");
 				tp->is_ecat = true;
+				tp->ethercat_polling = false;
 				tp->ecat_dev = ethercat_device_create(dev);
+				if (!tp->ecat_dev) {
+					dev_err(&pdev->dev, "EtherCAT device creation failed, using normal interface\n");
+					tp->is_ecat = false;
+					break;
+				}
 
 				ec.tx_max_coalesced_frames = 1;
 				ec.rx_max_coalesced_frames = 1;
@@ -5778,7 +5828,7 @@ static int rtl_init_one(struct pci_dev *pdev, const struct pci_device_id *ent)
 		}
 	}
 
-	if (!tp->ecat_dev) {
+	if (!tp->is_ecat) {
 		rc = register_netdev(dev);
 		if (rc)
 			return rc;
