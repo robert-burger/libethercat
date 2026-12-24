@@ -40,6 +40,9 @@
 
 /* Define to 1 if you have the <netinet/in.h> header file. */
 #cmakedefine LIBETHERCAT_HAVE_NETINET_IN_H ${LIBETHERCAT_HAVE_NETINET_IN_H}
+#cmakedefine LIBETHERCAT_HAVE_NETINET_IP_H ${LIBETHERCAT_HAVE_NETINET_IP_H}
+#cmakedefine LIBETHERCAT_HAVE_NETINET_TCP_H ${LIBETHERCAT_HAVE_NETINET_TCP_H}
+#cmakedefine LIBETHERCAT_HAVE_NETINET_UDP_H ${LIBETHERCAT_HAVE_NETINET_UDP_H}
 
 /* Define if you have POSIX threads libraries and header files. */
 #cmakedefine LIBETHERCAT_HAVE_PTHREAD ${LIBETHERCAT_HAVE_PTHREAD}

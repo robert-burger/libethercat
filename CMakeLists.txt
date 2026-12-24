@@ -61,6 +61,9 @@ check_symbol_exists("memset" "string.h" LIBETHERCAT_HAVE_MALLOC)
 check_include_files("net/bpf.h" LIBETHERCAT_HAVE_NET_BPF_H)
 check_include_files("net/if.h" LIBETHERCAT_HAVE_NET_IF_H)
 check_include_files("netinet/in.h" LIBETHERCAT_HAVE_NETINET_IN_H)
+check_include_files("netinet/ip.h" LIBETHERCAT_HAVE_NETINET_IP_H)
+check_include_files("netinet/tcp.h" LIBETHERCAT_HAVE_NETINET_TCP_H)
+check_include_files("netinet/udp.h" LIBETHERCAT_HAVE_NETINET_UDP_H)
 check_include_files("pthread.h" LIBETHERCAT_HAVE_PTHREAD)
 list(APPEND CMAKE_REQUIRED_DEFINITIONS -D_GNU_SOURCE)
 check_symbol_exists("pthread_setaffinity_np" "pthread.h" LIBETHERCAT_HAVE_PTHREAD_SETAFFINITY_NP)
@@ -98,9 +101,11 @@ set(SRC_ETHERCAT
     src/hw.c
     src/idx.c
     src/mbx.c
+    src/mbx_gateway.c
     src/mii.c
     src/pool.c
     src/slave.c
+    src/veth.c
     )
 
 list(FIND ECAT_DEVICE "sock_raw" HAS_SOCK_RAW)
